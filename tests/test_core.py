@@ -32,6 +32,19 @@ class Naming(unittest.TestCase):
     def test_bucket_of(self):
         self.assertEqual(hb.bucket_of("https://hap.example.com/file/mdpic/"), "mdpic")
 
+    def test_storage_location(self):
+        want = ("mdpic", "org/app/ws/20261208/a.jpg")
+        for server, path in (("https://hap.example.com/file/mdpic/", "org/app/ws/20261208/"),
+                             ("https://hap.example.com/file/", "mdpic/org/app/ws/20261208/"),
+                             ("https://hap.example.com/file", "/mdpic/org/app/ws/20261208/"),
+                             ("https://files.example.com/", "mdpic/org/app/ws/20261208/"),
+                             ("mdpic/", "org/app/ws/20261208/")):
+            self.assertEqual(hb.storage_location({"server": server, "path": path, "name": "a.jpg"}), want)
+        # a folder called like a bucket does not replace the bucket named in 'server'
+        self.assertEqual(hb.storage_location({"server": "https://h/file/mdoc/", "path": "mdpic/x/", "name": "a.pdf"}),
+                         ("mdoc", "mdpic/x/a.pdf"))
+        self.assertEqual(hb.storage_location({}), ("", ""))
+
 
 class SetsAndRetention(unittest.TestCase):
     def make(self, base, name, copied, failed):
@@ -171,6 +184,17 @@ class FindRemoved(unittest.TestCase):
         self.assertIn("record deleted", hb.removed_status(r, True, None, "_"))
         self.assertIn("field deleted", hb.removed_status(r, False, 1, "_"))
         self.assertIn("attach by hand", hb.removed_status(self.row("r1", "x1", title="A_B"), True, 1, "_"))
+        self.assertIn("attach by hand (title is empty)", hb.removed_status(self.row("r1", "x1", title=""), True, 1, "_"))
+        self.assertEqual(hb.removed_status(r, True, 1, "_", lost=True), hb.LOST)
+        self.assertTrue(hb.removed_status(r, True, 1, "_", lost=True).startswith(hb.STAGED))
+
+    def test_file_without_details_in_hap_is_not_present(self):
+        backed = [self.row("r1", "x1")]
+        lost = {"rowId": "r1", "fieldId": "f1", "fid": "x1"}                    # the record lists it, HAP has no details
+        kept = dict(lost, server="https://h/file/mdoc/", name="x.pdf", oname="a.pdf", size=10)
+        self.assertEqual([hb.has_file(r) for r in (lost, kept, dict(kept, isDel=True))], [False, True, False])
+        self.assertEqual(hb.removed_rows(backed, [r for r in [kept] if hb.has_file(r)]), [])
+        self.assertEqual(hb.removed_rows(backed, [r for r in [lost] if hb.has_file(r)]), backed)
 
     def test_reimported_file_counts_as_present(self):
         # Import Attachments keeps the uploaded name: '<title>_<original name>', new file ID

@@ -10,7 +10,8 @@ backup does not include. Each file is saved as
 with RECORD_FOLDERS=yes) so HAP's "Import Attachments" (File Name Matching
 Field = title field, delimiter "_") can attach it back to its record.
 --find-removed finds attachments that were removed from records since they
-were backed up and copies just those files into a folder for Import Attachments.
+were backed up, or that HAP has lost, and copies just those files into a folder
+for Import Attachments.
 
 Reads MongoDB and HAP storage only; it never writes to HAP, except with
 --restore-storage, which only puts back files that are missing from storage.
@@ -48,7 +49,7 @@ import time
 import traceback
 import unicodedata
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARK = "HAPBK\t"
 INFO_MARK = "HAPBK_INFO\t"
@@ -91,6 +92,7 @@ LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 MONGO_IMAGES = (r"(^|/)sc:", r"mingdaoyun-sc")
 APP_IMAGES = (r"(^|/)hap:", r"mingdaoyun-community", r"mingdaoyun-hap")
 HAP_DATABASES = ("mdworksheet", "mdwsrows", "mdattachment", "mdapps")
+HAP_BUCKETS = ("mdmedia", "mdoc", "mdpic", "mdpub")
 
 MANIFEST_COLS = ["app", "worksheet", "field", "record_id", "title", "original_name",
                  "backup_file", "size", "sha256", "bucket", "storage_key", "file_id",
@@ -414,8 +416,20 @@ def bucket_of(server):
     return parts[-1] if parts else ""
 
 
-def storage_key(ref):
-    return (ref.get("path") or "") + (ref.get("name") or "")
+def storage_location(ref):
+    """(bucket, key) of a file in HAP storage. HAP writes the bucket at the end of 'server'
+    ('https://host/file/mdpic/' and '<folders>/') or, seen with HAP 7.6.1, at the start of 'path'
+    ('https://host/file/' and 'mdpic/<folders>/')."""
+    bucket, key = bucket_of(ref.get("server")), (ref.get("path") or "") + (ref.get("name") or "")
+    first, _, rest = key.lstrip("/").partition("/")
+    if bucket not in HAP_BUCKETS and first in HAP_BUCKETS:
+        return first, rest
+    return bucket, key
+
+
+def has_file(ref):
+    """False when HAP has no usable file details for this reference."""
+    return bool(ref.get("server") and ref.get("name") and not ref.get("isDel"))
 
 
 def copy_from_storage(cfg, bucket, key, dest):
@@ -725,9 +739,10 @@ class Progress:
 # ---------------------------------------------------------------- backup
 
 def missing_row(ref, reason):
+    bucket, key = storage_location(ref)
     return {"app": ref.get("app"), "worksheet": ref.get("ws"), "field": ref.get("field"),
             "record_id": ref.get("rowId"), "title": ref.get("title"), "file_id": ref["fid"],
-            "bucket": bucket_of(ref.get("server")), "storage_key": storage_key(ref), "reason": reason}
+            "bucket": bucket, "storage_key": key, "reason": reason}
 
 
 def log_breakdown(refs):
@@ -737,7 +752,7 @@ def log_breakdown(refs):
     for r in refs:
         a = agg.setdefault((str(r.get("app")), str(r.get("ws")), str(r.get("field"))), [0, 0])
         a[0] += 1
-        a[1] += bool(r.get("server") and r.get("name") and not r.get("isDel"))
+        a[1] += has_file(r)
     for (app, ws, field), (n, ok) in sorted(agg.items()):
         log.debug("  %s / %s / %s: %d references, %d with files", app, ws, field, n, ok)
 
@@ -779,6 +794,9 @@ def run_backup(cfg, mode, dry_run):
     needed = sum(int(r.get("size") or 0) for r in todo)
     log.info("mode=%s%s: %d file references in active records, %d with files, %d without, %d to copy (%s)",
              mode, " (dry run)" if dry_run else "", len(refs), len(candidates), len(missing), len(todo), human(needed))
+    if missing:
+        log.info("%d references have no file in HAP (see missing.csv). To look for them in earlier backup sets: "
+                 "sudo hap-attachment-backup --find-removed --dry-run", len(missing))
 
     if not dry_run:
         os.makedirs(base, mode=0o750, exist_ok=True)
@@ -801,7 +819,7 @@ def run_backup(cfg, mode, dry_run):
             name = unique(file_name(r, cfg), used.setdefault(rel, set()))
             per_ws.setdefault(folders.worksheet(r), []).append(os.path.relpath(os.path.join(rel, name),
                                                                                folders.worksheet(r)))
-            log.debug("  would copy %s/%s -> %s/%s", bucket_of(r["server"]), storage_key(r), rel, name)
+            log.debug("  would copy %s/%s -> %s/%s", *storage_location(r), rel, name)
         for rel, names in sorted(per_ws.items()):
             log.info("  %s/  (%d files)  e.g. %s", rel, len(names), names[0])
         for m in missing[:10]:
@@ -837,7 +855,7 @@ def run_backup(cfg, mode, dry_run):
         dest_dir = os.path.join(work, rel)
         os.makedirs(dest_dir, exist_ok=True)
         name = unique(file_name(r, cfg), used.setdefault(rel, set()))
-        bucket, key = bucket_of(r["server"]), storage_key(r)
+        bucket, key = storage_location(r)
         try:
             sha, size, secs = copy_from_storage(cfg, bucket, key, os.path.join(dest_dir, name))
         except CopyError as e:
@@ -1057,16 +1075,24 @@ def files(n):
     return f"{n} file" if n == 1 else f"{n} files"
 
 
-def removed_status(row, field_exists, record_status_code, delimiter):
+REMOVED = "removed from record"
+LOST = "file missing in HAP (record still lists it)"
+STAGED = (REMOVED, LOST)              # statuses that get a copy in the restore folder
+
+
+def removed_status(row, field_exists, record_status_code, delimiter, lost=False):
     if record_status_code is None:
         return "record deleted - not staged"
     if record_status_code != 1:
         return "record in recycle bin - restore the record in HAP; its attachments come back with it"
     if not field_exists:
         return "attachment field deleted - not staged"
-    if delimiter in (row["title"] or ""):
-        return f"removed from record - attach by hand (title contains '{delimiter}')"
-    return "removed from record"
+    what = LOST if lost else REMOVED
+    if not clean(row["title"], 10):
+        return f"{what} - attach by hand (title is empty)"
+    if delimiter in row["title"]:
+        return f"{what} - attach by hand (title contains '{delimiter}')"
+    return what
 
 
 def run_find_removed(cfg, name, flt, dry_run):
@@ -1096,9 +1122,12 @@ def run_find_removed(cfg, name, flt, dry_run):
         return EXIT_OK
 
     resolve(cfg)
-    gone = removed_rows(rows, export_refs(cfg), cfg["DELIMITER"])
-    log.info("still on their records: %d of %d; not on their records: %d", len(rows) - len(gone), len(rows),
-             len(gone))
+    refs = export_refs(cfg)
+    lost = {(r.get("rowId"), r.get("fieldId"), r.get("fid")) for r in refs if not has_file(r)}
+    gone = removed_rows(rows, [r for r in refs if has_file(r)], cfg["DELIMITER"])
+    n_lost = sum((r["record_id"], r["field_id"], r["file_id"]) in lost for r in gone)
+    log.info("still on their records: %d of %d; removed from their records: %d; file missing in HAP: %d",
+             len(rows) - len(gone), len(rows), len(gone) - n_lost, n_lost)
     if not gone:
         RESULT["summary"] = "nothing removed: every backed-up attachment is still on its record"
         log.info("%s", RESULT["summary"])
@@ -1107,8 +1136,9 @@ def run_find_removed(cfg, name, flt, dry_run):
     status = record_status(cfg, gone)
     for r in gone:
         exists, st = status.get((r["worksheet_id"], r["field_id"]), (False, {}))
-        r["status"] = removed_status(r, exists, st.get(r["record_id"]), cfg["DELIMITER"])
-    stage = [r for r in gone if r["status"].startswith("removed from record")]
+        r["status"] = removed_status(r, exists, st.get(r["record_id"]), cfg["DELIMITER"],
+                                     (r["record_id"], r["field_id"], r["file_id"]) in lost)
+    stage = [r for r in gone if r["status"].startswith(STAGED)]
     for r in sorted(gone, key=lambda x: (x["app"], x["worksheet"], x["field"], x["title"]))[:50]:
         log.info("  %s / %s / %s / %s: %s - %s", r["app"], r["worksheet"], r["field"], r["title"] or r["record_id"],
                  r["original_name"], r["status"])
@@ -1116,8 +1146,8 @@ def run_find_removed(cfg, name, flt, dry_run):
         log.info("  ... and %d more (all listed in removed.csv)", len(gone) - 50)
     total = sum(int(r["size"] or 0) for r in stage)
     if dry_run:
-        RESULT["summary"] = (f"{len(gone)} attachments not on their records; {len(stage)} would be staged "
-                             f"({human(total)}); dry run, nothing written")
+        RESULT["summary"] = (f"{len(gone)} attachments not on their records or missing in HAP; "
+                             f"{len(stage)} would be staged ({human(total)}); dry run, nothing written")
         log.info("%s", RESULT["summary"])
         return EXIT_OK
 
@@ -1155,8 +1185,8 @@ def run_find_removed(cfg, name, flt, dry_run):
             plan.append((top, rel.replace(os.sep, "/"), g["field"], len(part)))
     write_csv(os.path.join(out, "removed.csv"), REMOVED_COLS, gone)
     write_import_howto(out, plan, gone, cfg)
-    RESULT["summary"] = (f"{len(gone)} attachments not on their records; {len(stage) - failed} staged "
-                         f"({human(total)}) in {out}")
+    RESULT["summary"] = (f"{len(gone)} attachments not on their records or missing in HAP; "
+                         f"{len(stage) - failed} staged ({human(total)}) in {out}")
     log.info("%s", RESULT["summary"])
     log.info("next: follow %s/HOW-TO-IMPORT.txt (HAP: Import > Import Attachments, write mode Append)", out)
     return EXIT_OK if not failed else EXIT_COPY_FAILED
@@ -1181,10 +1211,10 @@ def write_import_howto(out, plan, gone, cfg):
     lines += [f"  {rel}/  ->  target field \"{field}\", {files(n)}" for top, rel, field, n in plan if not top]
     hand = [(rel, field, n) for top, rel, field, n in plan if top]
     if hand:
-        lines += ["", "Attach these by hand (open the record, add the file): their record title contains "
-                      f"\"{cfg['DELIMITER']}\", so Import Attachments would match the wrong part of the name."]
+        lines += ["", "Attach these by hand (open the record, add the file; record IDs are in removed.csv): their",
+                  f"record title is empty or contains \"{cfg['DELIMITER']}\", so Import Attachments cannot match them."]
         lines += [f"  {rel}/  ->  field \"{field}\", {files(n)}" for rel, field, n in hand]
-    other = collections.Counter(r["status"] for r in gone if not r["status"].startswith("removed from record"))
+    other = collections.Counter(r["status"] for r in gone if not r["status"].startswith(STAGED))
     if other:
         lines += ["", "Not staged:"] + [f"  {n} x {s}" for s, n in sorted(other.items())]
     lines += ["", f"When the import is done, delete this folder: rm -rf '{out}'", ""]
@@ -1334,7 +1364,7 @@ def check_hap(cfg, rep):
         return
     buckets = [l.split()[-1].rstrip("/") for l in p.stdout.splitlines() if l.strip()]
     samples = info.get("samples") or []
-    lacking = sorted({bucket_of(s.get("server")) for s in samples} - set(buckets))
+    lacking = sorted({storage_location(s)[0] for s in samples} - set(buckets))
     if lacking:
         rep.add("fail", f"buckets used by HAP files are missing: {', '.join(lacking)} (found: {', '.join(buckets)})",
                 "MINIO_ALIAS points to the wrong storage")
@@ -1343,8 +1373,7 @@ def check_hap(cfg, rep):
     if not samples:
         rep.add("info", "no files in HAP yet; storage read test skipped")
         return
-    found = [(bucket_of(s.get("server")), (s.get("path") or "") + (s.get("name") or "")) for s in samples]
-    found = [bk for bk in found if object_exists(cfg, *bk)]
+    found = [bk for bk in map(storage_location, samples) if object_exists(cfg, *bk)]
     if not found:
         rep.add("fail", f"storage read test: none of the {len(samples)} newest HAP files are in storage",
                 "check that MINIO_ALIAS points to HAP's file storage")
@@ -1907,8 +1936,8 @@ def parse_args():
     g.add_argument("--restore-storage", metavar="SET",
                    help="put files from a backup set back into HAP storage where they are missing")
     g.add_argument("--find-removed", nargs="?", const="all", metavar="SET",
-                   help="find attachments removed from records since they were backed up and copy them into "
-                        "a folder for HAP Import Attachments (default: look in all sets)")
+                   help="find attachments removed from records since they were backed up, or lost by HAP, and "
+                        "copy them into a folder for HAP Import Attachments (default: look in all sets)")
     g.add_argument("--check", action="store_true", help="test settings, Docker, MongoDB, storage, disk, schedule")
     g.add_argument("--status", action="store_true", help="show backup sets, last run and schedule")
     g.add_argument("--log", nargs="?", const=0, type=int, metavar="N",

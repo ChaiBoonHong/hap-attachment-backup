@@ -275,7 +275,7 @@ footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line);
             <h3>Options</h3>
             <p>Add them after <code>bash -s --</code>:</p>
             <div class="code"><button class="copy" type="button">Copy</button><pre><code>G=https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh
-curl -fsSL $G | sudo bash -s -- --version v1.4.0   # a given release
+curl -fsSL $G | sudo bash -s -- --version v1.4.1   # a given release
 curl -fsSL $G | sudo bash -s -- --no-cron          # no schedule
 curl -fsSL $G | sudo bash -s -- /srv/hap-backup    # another install folder</code></pre></div>
           </div>
@@ -492,6 +492,9 @@ sudo grep -E '\[(ERROR|WARNING)\]' /var/log/hap-attachment-backup.log | tail -20
             <tr><td class="wrap-code"><code>storage alias 'file' not found</code></td><td>Different <code>mc</code> alias</td><td><code>docker exec &lt;app&gt; mc alias list</code>, then set <code>MINIO_ALIAS</code></td></tr>
             <tr><td class="wrap-code"><code>the first 10 files could not be read from storage, stopping</code></td><td>Storage down, or wrong alias</td><td>Run <code>--check</code>; fix <code>MINIO_ALIAS</code> or start HAP storage</td></tr>
             <tr><td class="wrap-code"><code>not in storage […]</code></td><td>HAP lists the file but storage doesn't have it</td><td>Nothing to back up; listed in <code>missing.csv</code></td></tr>
+            <tr><td class="wrap-code"><code>could not read from storage: … Bucket 'file' does not exist</code></td><td>Version 1.4.0 and earlier cannot read the storage path HAP uses for some files (seen with HAP 7.6.1)</td><td>Update; the next run copies these files</td></tr>
+            <tr><td class="wrap-code"><code>no file details in HAP (mdattachment)</code></td><td>The record lists a file, but HAP has no entry for it, so there is nothing to copy. HAP app backups don't hold attachment files, so an app restored from one can look like this too.</td><td>Open the record in HAP. If the file doesn't open, look for it in earlier sets: <code>--find-removed --dry-run</code>, then Restore A. If it does open, send a support bundle.</td></tr>
+            <tr><td><code>missing</code> suddenly goes up</td><td>HAP lost file details, for example after a restore or an upgrade</td><td>Raise <code>KEEP_FULL</code> and <code>KEEP_INCR_DAYS</code> first, so the sets that still hold the files are not removed. Then <code>--find-removed --dry-run</code>.</td></tr>
             <tr><td class="wrap-code"><code>another backup or restore is already running</code></td><td>The previous run is still going</td><td>Wait; <code>--status</code> shows the running process</td></tr>
             <tr><td class="wrap-code"><code>not enough disk space</code></td><td>Free space would drop below <code>MIN_FREE_PCT</code></td><td>Free space, lower <code>KEEP_FULL</code>, or move <code>BACKUP_DIR</code></td></tr>
             <tr><td class="wrap-code"><code>backup.conf line N: unknown setting</code></td><td>Typo in a setting name</td><td>Correct it; the line is ignored until then</td></tr>
@@ -510,9 +513,9 @@ sudo grep -E '\[(ERROR|WARNING)\]' /var/log/hap-attachment-backup.log | tail -20
         <p class="measure">Pick the method that matches what was lost. Removing an attachment from a record only removes the link: the file stays in HAP storage, so <code>--restore-storage</code> reports <code>0 restored</code> in that case. A deleted record comes back, with its attachments, from HAP's recycle bin.</p>
         <div class="options">
           <div class="option">
-            <span class="kicker">Attachments removed from records</span>
+            <span class="kicker">Attachments removed from records, or lost by HAP</span>
             <h3>A. Find and re-import removed attachments</h3>
-            <p>Compares the backups with HAP now and copies only the files that are no longer on their record into <code>restore-&lt;date&gt;/&lt;App&gt;/&lt;Worksheet&gt;/&lt;Field&gt;/</code>, with <code>removed.csv</code> and <code>HOW-TO-IMPORT.txt</code>.</p>
+            <p>Compares the backups with HAP now and copies only the files that are no longer on their record, or that HAP has lost, into <code>restore-&lt;date&gt;/&lt;App&gt;/&lt;Worksheet&gt;/&lt;Field&gt;/</code>, with <code>removed.csv</code> and <code>HOW-TO-IMPORT.txt</code>.</p>
             <div class="code"><button class="copy" type="button">Copy</button><pre><code>sudo hap-attachment-backup --find-removed --dry-run
 sudo hap-attachment-backup --find-removed --worksheet "Submission Details"</code></pre></div>
             <p>Then import each field folder with <b>Import Attachments</b> as in B, with <b>Write mode: Append</b>. Filters: <code>--app</code>, <code>--worksheet</code>, <code>--field</code>, <code>--record</code> (title or ID). Delete the restore folder afterwards.</p>
@@ -568,7 +571,7 @@ sudo rm /tmp/restore.tgz</code></pre></div>
             <tr><td><code>hap-attachment-backup --full</code></td><td>Copies every attachment into a new <code>full-…</code> set</td></tr>
             <tr><td><code>hap-attachment-backup</code></td><td>Copies only new files into an <code>incr-…</code> set (same as <code>--incremental</code>). Writes no set when nothing is new.</td></tr>
             <tr><td><code>hap-attachment-backup --verify [SET]</code></td><td>Re-checks a set against its checksums (default: newest)</td></tr>
-            <tr><td><code>hap-attachment-backup --find-removed</code></td><td>Finds attachments removed from records and copies them into a folder for Import Attachments. Add <code>--dry-run</code> to only list them.</td></tr>
+            <tr><td><code>hap-attachment-backup --find-removed</code></td><td>Finds attachments removed from records, or lost by HAP, and copies them into a folder for Import Attachments. Add <code>--dry-run</code> to only list them.</td></tr>
             <tr><td><code>hap-attachment-backup --restore-storage SET</code></td><td>Puts missing files back into HAP storage. Add <code>--dry-run</code> to preview.</td></tr>
             <tr><td><code>hap-attachment-backup --support-bundle</code></td><td>Packs everything support needs into one file</td></tr>
           </tbody>
