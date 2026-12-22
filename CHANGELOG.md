@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1 - 2026-12-22
+
+- Fixed: some files were not copied, with `could not read from storage: ... Bucket 'file' does not exist`. HAP can store the bucket name at the start of a file's `path` instead of at the end of its `server` address (seen with HAP 7.6.1). Both forms are now read. The next nightly run copies the files that failed; nothing else is copied again.
+- Fixed: `--check` could report `buckets used by HAP files are missing: file` for the same reason.
+- `--find-removed` also finds files that HAP has lost while the record still lists them (`no file details in HAP` in `missing.csv`), when an earlier backup set holds them. Before, it counted them as still on their records. Files of records without a title go to `attach-by-hand/`.
+- A run that finds references without a file in HAP logs how to look for them in earlier sets.
+
 ## 1.4.0 - 2026-11-25
 
 - `--app-backups [DAYS]`: HAP's own app backups (`.mdy`) of every app on one screen, instead of opening Backup & Restore app by app. One line per app: Regular Backup schedule, newest backup, backup files kept, a mark per day for the last 7 days (or DAYS, up to 60), and a status: `OK`, `OVERDUE`, `FAILED`, `STUCK`, `NO BACKUP` or `no schedule`. `--app NAME` for one app; `--quiet` prints only apps that need attention. Read from MongoDB only.
