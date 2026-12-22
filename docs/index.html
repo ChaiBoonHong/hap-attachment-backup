@@ -177,7 +177,7 @@ footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line);
     <h1>HAP Attachment Backup</h1>
     <p class="lede">HAP's app backup saves apps, worksheets, workflows, views and records, but not the files attached to records. This tool backs up those files on the client's Linux server that runs HAP, and names each one so HAP's <b>Import Attachments</b> can put it back on its record. Every run is logged, and built-in checks make problems easy to find.</p>
     <div class="chips">
-      <span class="chip">version 1.4.1</span>
+      <span class="chip">version 1.5.0</span>
       <span class="chip">HAP 7.x standalone (Docker)</span>
       <span class="chip">tested: HAP 7.4.5, Debian 13</span>
       <a class="chip" href="https://github.com/ChaiBoonHong/hap-attachment-backup">github.com/ChaiBoonHong/hap-attachment-backup</a>
@@ -209,6 +209,7 @@ footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line);
         <li><a href="#restore"><span class="n">&middot;</span>Restore files</a></li>
         <li><a href="#operate"><span class="n">&middot;</span>Day-to-day</a></li>
         <li><a href="#app-backups"><span class="n">&middot;</span>HAP app backups</a></li>
+        <li><a href="#hap-status"><span class="n">&middot;</span>Backup status in HAP</a></li>
         <li><a href="#files"><span class="n">&middot;</span>Script files</a></li>
       </ul>
     </nav>
@@ -275,17 +276,17 @@ footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line);
             <h3>Options</h3>
             <p>Add them after <code>bash -s --</code>:</p>
             <div class="code"><button class="copy" type="button">Copy</button><pre><code>G=https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh
-curl -fsSL $G | sudo bash -s -- --version v1.4.1   # a given release
+curl -fsSL $G | sudo bash -s -- --version v1.5.0   # a given release
 curl -fsSL $G | sudo bash -s -- --no-cron          # no schedule
 curl -fsSL $G | sudo bash -s -- /srv/hap-backup    # another install folder</code></pre></div>
           </div>
           <div class="option">
             <h3>Server without internet</h3>
             <p>Download <a href="https://github.com/ChaiBoonHong/hap-attachment-backup/releases/latest">the release file</a> on a PC, copy it over, then on the server:</p>
-            <div class="code"><button class="copy" type="button">Copy</button><pre><code>scp hap-attachment-backup-1.4.1.tar.gz &lt;user&gt;@&lt;server&gt;:/tmp/
+            <div class="code"><button class="copy" type="button">Copy</button><pre><code>scp hap-attachment-backup-1.5.0.tar.gz &lt;user&gt;@&lt;server&gt;:/tmp/
 # on the server
-cd /tmp &amp;&amp; tar xzf hap-attachment-backup-1.4.1.tar.gz
-sudo bash hap-attachment-backup-1.4.1/install.sh</code></pre></div>
+cd /tmp &amp;&amp; tar xzf hap-attachment-backup-1.5.0.tar.gz
+sudo bash hap-attachment-backup-1.5.0/install.sh</code></pre></div>
           </div>
         </div>
         <div class="table"><table>
@@ -359,6 +360,7 @@ sudo hap-attachment-backup --check</code></pre></div>
             <tr><td><code>TITLE_MAX_CHARS</code>, <code>NAME_MAX_CHARS</code></td><td class="num">100, 150</td><td>Longer titles and names are shortened</td></tr>
             <tr><td><code>RECORD_FOLDERS</code></td><td><code>no</code></td><td><code>yes</code> puts each record's files in a folder named after its title: <code>&lt;App&gt;/&lt;Worksheet&gt;/&lt;title&gt;/&lt;title&gt;_&lt;file&gt;</code></td></tr>
             <tr><td><code>INCLUDE_APPS</code>, <code>EXCLUDE_APPS</code></td><td>empty</td><td>Comma-separated app IDs or names. Empty means all apps.</td></tr>
+            <tr><td><code>REPORT_URL</code></td><td>empty</td><td>Webhook address for <code>--report</code>. Empty means off. See <a href="#hap-status">Backup status in HAP</a>.</td></tr>
             <tr><td><code>LOG_FILE</code></td><td><code>/var/log/hap-attachment-backup.log</code></td><td>Log file</td></tr>
             <tr><td><code>LOG_LEVEL</code></td><td><code>INFO</code></td><td><code>DEBUG</code>, <code>INFO</code>, <code>WARNING</code> or <code>ERROR</code></td></tr>
             <tr><td><code>EXPORT_TIMEOUT</code>, <code>COPY_TIMEOUT</code></td><td class="num">3600</td><td>Seconds for the MongoDB export, and for copying one file</td></tr>
@@ -415,7 +417,9 @@ timedatectl | grep 'Time zone'</code></pre></div>
         <div class="code out has-label"><span class="label">/etc/cron.d/hap-attachment-backup</span><pre><code># Sunday 02:00 - full copy
 0 2 * * 0   root /opt/hap-attachment-backup/hap-attachment-backup.sh --full --quiet &gt;/dev/null 2&gt;&amp;1
 # Monday-Saturday 02:00 - new files only
-0 2 * * 1-6 root /opt/hap-attachment-backup/hap-attachment-backup.sh --incremental --quiet &gt;/dev/null 2&gt;&amp;1</code></pre></div>
+0 2 * * 1-6 root /opt/hap-attachment-backup/hap-attachment-backup.sh --incremental --quiet &gt;/dev/null 2&gt;&amp;1
+# Daily 09:30 - send the backup status to HAP; does nothing while REPORT_URL is empty in backup.conf
+30 9 * * *  root /opt/hap-attachment-backup/hap-attachment-backup.sh --report --quiet &gt;/dev/null 2&gt;&amp;1</code></pre></div>
         <p class="measure">Times follow the server's time zone. To change the time, edit the file: the first two fields are minute and hour, so <code>30 3 * * 0</code> is Sunday 03:30. The morning after, <code>sudo hap-attachment-backup --log</code> shows how the night went.</p>
       </section>
 
@@ -500,6 +504,10 @@ sudo grep -E '\[(ERROR|WARNING)\]' /var/log/hap-attachment-backup.log | tail -20
             <tr><td class="wrap-code"><code>backup.conf line N: unknown setting</code></td><td>Typo in a setting name</td><td>Correct it; the line is ignored until then</td></tr>
             <tr><td class="wrap-code"><code>[wrapper] python3 not found</code></td><td>Python missing or older than 3.8</td><td><code>apt install python3</code> or <code>dnf install python3</code></td></tr>
             <tr><td class="wrap-code"><code>restore-storage: 0 restored, N already in storage</code></td><td>The attachments were removed from records; their files are still in storage</td><td>Use <code>--find-removed</code> (Restore A)</td></tr>
+            <tr><td class="wrap-code"><code>report … HAP did not accept it</code></td><td>The webhook address is wrong (HAP answers <code>"status":2</code> for an address it does not know), or the Webhook node has custom return data</td><td>Copy the address from the Webhook node again, and leave <b>Custom Return Data</b> empty</td></tr>
+            <tr><td class="wrap-code"><code>report … did not start the workflow</code></td><td>The workflow is not published, or it is switched off</td><td>Publish it in HAP, then run <code>--report</code> again</td></tr>
+            <tr><td><code>--report</code> sends the rows, but the worksheet stays empty</td><td>A step of the workflow failed or is not set up</td><td>Look at the workflow's history in HAP</td></tr>
+            <tr><td class="wrap-code"><code>report … certificate verify failed</code></td><td>The server does not trust HAP's certificate (self-signed, or from an internal CA)</td><td>Add the CA certificate to the server's trusted certificates, for example with <code>update-ca-certificates</code></td></tr>
             <tr><td>No run at 02:00</td><td>Cron stopped or schedule missing</td><td><code>--check</code> shows both; <code>systemctl enable --now cron</code> (or <code>crond</code>)</td></tr>
             <tr><td class="wrap-code"><code>could not install logrotate</code> or <code>[FAIL] logrotate is not installed</code></td><td>The package manager cannot reach a repository, or logrotate was removed</td><td><code>apt install logrotate</code> or <code>dnf install logrotate</code> (or from OS media), then run <code>install.sh</code> again</td></tr>
             <tr><td class="wrap-code"><code>logrotate is installed but does not run daily</code></td><td><code>logrotate.timer</code> is disabled</td><td><code>systemctl enable --now logrotate.timer</code></td></tr>
@@ -566,6 +574,7 @@ sudo rm /tmp/restore.tgz</code></pre></div>
             <tr><td><code>hap-attachment-backup --check</code></td><td>Tests the whole setup; a fix for every problem</td></tr>
             <tr><td><code>hap-attachment-backup --status</code></td><td>Backup sets with counts and sizes, last run, running now, schedule</td></tr>
             <tr><td><code>hap-attachment-backup --app-backups [DAYS]</code></td><td>HAP's own app backups (<code>.mdy</code>) of every app on one screen: schedule, last backup, status, last 7 days. See <a href="#app-backups">HAP app backups</a>.</td></tr>
+            <tr><td><code>hap-attachment-backup --report</code></td><td>Sends both statuses to a HAP worksheet. Add <code>--dry-run</code> to print the rows instead. See <a href="#hap-status">Backup status in HAP</a>.</td></tr>
             <tr><td><code>hap-attachment-backup --log [N]</code></td><td>The last backup run, or the last N log lines</td></tr>
             <tr><td><code>hap-attachment-backup --dry-run</code></td><td>What would be copied and what is missing. Writes nothing.</td></tr>
             <tr><td><code>hap-attachment-backup --full</code></td><td>Copies every attachment into a new <code>full-…</code> set</td></tr>
@@ -645,9 +654,62 @@ result: 5 apps, 4 with a schedule: 2 OK, 2 need attention, 1 without a schedule<
         <p class="measure">The <code>.mdy</code> files themselves are kept in HAP storage, under <code>mdoc/backupapp/&lt;date&gt;/</code> in HAP's storage folder. Each is stored as a storage object, not a plain file, so download backups from Backup &amp; Restore rather than copying them from disk.</p>
       </section>
 
+      <section id="hap-status">
+        <h2>Backup status in HAP</h2>
+        <p class="measure"><code>--report</code> sends what <code>--status</code> and <code>--app-backups</code> show to a HAP worksheet, every day at 09:30, so nobody has to log in to the server to check. The server sends the data to a HAP workflow; HAP does not connect to the server or to MongoDB. It is off until <code>REPORT_URL</code> is set.</p>
+
+        <h3>1. Worksheet</h3>
+        <p class="measure">In any HAP app, create a worksheet, for example "Backup Status", with these fields:</p>
+        <div class="table"><table>
+          <thead><tr><th>Field</th><th>Type</th><th>Parameter</th><th>Content</th></tr></thead>
+          <tbody>
+            <tr><td>Name (title field)</td><td>Text</td><td><code>name</code></td><td>App name, backup set, or <code>Last run</code></td></tr>
+            <tr><td>Type</td><td>Text</td><td><code>type</code></td><td><code>App backup</code> or <code>Attachment backup</code></td></tr>
+            <tr><td>Status</td><td>Text</td><td><code>status</code></td><td>As in <code>--app-backups</code>; for the last run, its result and message</td></tr>
+            <tr><td>Needs Attention</td><td>Text</td><td><code>needs_attention</code></td><td><code>Yes</code> or <code>No</code></td></tr>
+            <tr><td>Last Backup</td><td>Text</td><td><code>last_backup</code></td><td>Server time, <code>2026-12-22 08:40</code></td></tr>
+            <tr><td>Files</td><td>Number</td><td><code>files</code></td><td>Files in the set; for an app, the backup files it keeps</td></tr>
+            <tr><td>Size</td><td>Text</td><td><code>size</code></td><td>Size of the set</td></tr>
+            <tr><td>Missing</td><td>Number</td><td><code>missing</code></td><td>Attachments without a file in HAP</td></tr>
+            <tr><td>Failed</td><td>Number</td><td><code>failed</code></td><td>Files that could not be copied</td></tr>
+            <tr><td>Schedule</td><td>Text</td><td><code>schedule</code></td><td>The app's Regular Backup</td></tr>
+            <tr><td>Last 7 Days</td><td>Text</td><td><code>last_days</code></td><td>One mark per day, as in <code>--app-backups</code></td></tr>
+            <tr><td>Reported At</td><td>Text</td><td><code>reported_at</code></td><td>When the server sent the row</td></tr>
+            <tr><td>Key</td><td>Text</td><td><code>key</code></td><td>Finds the record again; do not change it</td></tr>
+          </tbody>
+        </table></div>
+
+        <h3>2. Workflow</h3>
+        <p class="measure">Create a workflow with the trigger <b>Webhook</b>.</p>
+        <ol class="steps">
+          <li>Webhook node: click <b>Copy Link</b>, then choose <b>Generate from request example</b>. Within 3 minutes, run the command below on the server, with the copied address. The 13 parameters appear in the <b>Parameter List</b>, under <b>Request Body</b>. Set <code>key</code> as <b>Required</b>. Leave everything below them as it is; if <b>Custom Return Data</b> is shown, leave it empty. Save.</li>
+          <li><b>Get Single Data</b> &rsaquo; <b>Query worksheet</b>: the worksheet, with the filter Key equals <code>key</code>. When no data is retrieved: <b>Continue after adding new record to the worksheet</b>, with Key = <code>key</code>.</li>
+          <li><b>Update Records</b>: the record from step 2. Set every other field to its parameter.</li>
+          <li>Optional: a <b>Branch</b> with the condition <code>needs_attention</code> equals <code>Yes</code>, then <b>Send Internal Notification</b> with <code>name</code> and <code>status</code>.</li>
+          <li><b>Publish</b> the workflow. Until then, HAP accepts the rows but saves nothing.</li>
+        </ol>
+        <p class="measure">The command for step 1:</p>
+        <div class="code"><button class="copy" type="button">Copy</button><pre><code>curl -sS '&lt;webhook address&gt;' -H 'Content-Type: application/json' -d '{
+  "key": "sample", "type": "App backup", "name": "Sales Orders", "status": "OK", "needs_attention": "No",
+  "last_backup": "2026-12-22 08:40", "files": 7, "size": "12.4 MB", "missing": 0, "failed": 0,
+  "schedule": "daily", "last_days": "+++++++", "reported_at": "2026-12-22 09:30"}'</code></pre></div>
+
+        <h3>3. Server</h3>
+        <p class="measure">Put the address in <code>backup.conf</code> and send the first report:</p>
+        <div class="code"><button class="copy" type="button">Copy</button><pre><code>printf '\nREPORT_URL=%s\n' '&lt;webhook address&gt;' | sudo tee -a /opt/hap-attachment-backup/backup.conf
+sudo hap-attachment-backup --report</code></pre></div>
+        <p class="measure">It prints <code>report: 37 rows sent to https://hap.example.com/***, 2 need attention</code>, and the rows appear in the worksheet a few seconds later. From then on the schedule sends it every day. Each row is one run of the workflow. Rows are updated in place, and the rows of old backup sets stay as history. An app deleted from HAP keeps its last row; delete that record yourself. <code>--report --dry-run</code> prints the rows and sends nothing.</p>
+
+        <h3>4. Views</h3>
+        <p class="measure">One view per command: "Attachment backups" (Type is <code>Attachment backup</code>, newest Last Backup first) and "App backups" (Type is <code>App backup</code>, Needs Attention <code>Yes</code> first).</p>
+
+        <div class="note warn"><b>Know when reports stop.</b> If the server or its schedule is down, no report arrives and nothing warns you. Add a second workflow with a <b>Scheduled</b> trigger, daily at 10:00: <b>Get Single Data</b> where Key equals <code>last-run</code> and Last Modified Time is Today; when no data is retrieved, choose the last option (<b>Terminate …</b>). Then add a <b>Branch</b>, choose <b>Add search result branch</b>, and put <b>Send Internal Notification</b> in the branch without data.</div>
+        <p class="measure">Keep the webhook address private: whoever has it can send data to the workflow. It is hidden in the log and the support bundle.</p>
+      </section>
+
       <section id="files">
         <h2>Script files</h2>
-        <p class="measure">The 1.4.1 package, also at <a href="https://github.com/ChaiBoonHong/hap-attachment-backup">github.com/ChaiBoonHong/hap-attachment-backup</a>. Open a file to read or copy it.</p>
+        <p class="measure">The 1.5.0 package, also at <a href="https://github.com/ChaiBoonHong/hap-attachment-backup">github.com/ChaiBoonHong/hap-attachment-backup</a>. Open a file to read or copy it.</p>
         <div>
           <details class="file"><summary><code>get.sh</code><span>One-line installer: downloads the latest release and runs install.sh</span></summary><div class="code"><button class="copy" type="button">Copy</button><pre><code>#!/usr/bin/env bash
 # Download and install HAP attachment backup from GitHub.
@@ -838,9 +900,11 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 0 2 * * 0   root $DEST/hap-attachment-backup.sh --full --quiet &gt;/dev/null 2&gt;&amp;1
 # Monday-Saturday 02:00 - new files only
 0 2 * * 1-6 root $DEST/hap-attachment-backup.sh --incremental --quiet &gt;/dev/null 2&gt;&amp;1
+# Daily 09:30 - send the backup status to HAP; does nothing while REPORT_URL is empty in backup.conf
+30 9 * * *  root $DEST/hap-attachment-backup.sh --report --quiet &gt;/dev/null 2&gt;&amp;1
 EOF
   chmod 0644 "$CRON_FILE"
-  say "schedule $CRON_FILE (Sunday 02:00 full, Monday-Saturday 02:00 new files)"
+  say "schedule $CRON_FILE (Sunday 02:00 full, Monday-Saturday 02:00 new files, 09:30 report to HAP if set up)"
 else
   say "no schedule installed (--no-cron)"
 fi
@@ -873,7 +937,8 @@ echo "  settings: $DEST/backup.conf, then run --check again"</code></pre></div><
 # HAP attachment backup - entry point for cron and manual runs.
 #
 #   hap-attachment-backup [--full | --incremental | --verify [SET] | --restore-storage SET
-#                          | --check | --status | --log [N] | --support-bundle [DIR]]
+#                          | --check | --status | --app-backups [DAYS] | --report | --log [N]
+#                          | --support-bundle [DIR]]
 #                         [--dry-run] [--debug] [--quiet]
 #
 # The Python script writes its own log (LOG_FILE in backup.conf) and stops a second
@@ -924,6 +989,7 @@ Every run is logged to LOG_FILE (backup.conf). --debug logs each command and
 each file. --check tests the server, --status shows the backups, --log shows
 the last backup run, --support-bundle packs logs and settings for support.
 --app-backups shows HAP's own app backups (.mdy) of every app on one screen.
+--report sends both statuses to a HAP worksheet through a webhook (REPORT_URL).
 
 Python 3.8+ standard library only. See README.md.
 """
@@ -934,6 +1000,7 @@ import csv
 import datetime as dt
 import errno
 import hashlib
+import http.client
 import io
 import json
 import logging
@@ -952,8 +1019,10 @@ import threading
 import time
 import traceback
 import unicodedata
+import urllib.error
+import urllib.request
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARK = "HAPBK\t"
 INFO_MARK = "HAPBK_INFO\t"
@@ -982,6 +1051,7 @@ DEFAULTS = {
     "RECORD_FOLDERS": "no",
     "INCLUDE_APPS": "",
     "EXCLUDE_APPS": "",
+    "REPORT_URL": "",
     "LOG_FILE": "/var/log/hap-attachment-backup.log",
     "LOG_LEVEL": "INFO",
     "EXPORT_TIMEOUT": "3600",
@@ -1021,6 +1091,10 @@ class ConfigError(Exception):
 
 class CopyError(RuntimeError):
     """One file could not be read from HAP storage (the run continues)."""
+
+
+class ReportError(RuntimeError):
+    """HAP did not take a row of --report."""
 
 
 # ---------------------------------------------------------------- logging
@@ -1112,6 +1186,12 @@ def mask(text):
     return re.sub(r"(mongodb(?:\+srv)?://[^:/@\s]+:)[^@\s]+@", r"\1***@", str(text))
 
 
+def mask_url(url):
+    """Only the server of an address: whoever has a webhook address can send data to it."""
+    m = re.match(r"(https?://)(?:[^/@\s]*@)?([^/?#\s]+)", url, re.I)
+    return f"{m.group(1)}{m.group(2)}/***" if m else "***"
+
+
 def short(text, n=400):
     text = (text or "").strip()
     return text if len(text) &lt;= n else "..." + text[-n:]
@@ -1194,7 +1274,9 @@ def load_conf(path):
 
 
 def cfg_for_log(cfg):
-    return {k: (mask(cfg[k]) if isinstance(cfg[k], str) else cfg[k]) for k in DEFAULTS}
+    shown = {k: (mask(cfg[k]) if isinstance(cfg[k], str) else cfg[k]) for k in DEFAULTS}
+    shown["REPORT_URL"] = cfg["REPORT_URL"] and mask_url(cfg["REPORT_URL"])
+    return shown
 
 
 # ---------------------------------------------------------------- commands on the host
@@ -2632,8 +2714,13 @@ def day_strip(recent, days, today):
     return out
 
 
-def run_app_backups(cfg, days, app_filter=None, quiet=False, out=print):
-    """HAP's own app backups for every app, read from MongoDB: schedule, last backup, status, last days."""
+def last_backup_text(app):
+    latest = app.get("latest")
+    return f"{local_time(latest['time']):%Y-%m-%d %H:%M}" if latest and latest.get("time") else ""
+
+
+def read_app_backups(cfg, days, app_filter=None):
+    """(now, [(level, app, state)]) for every app, read from MongoDB; apps that need attention first."""
     if not 1 &lt;= days &lt;= 60:
         raise RuntimeError(f"--app-backups DAYS must be 1 to 60, not {days}")
     resolve(cfg)
@@ -2658,6 +2745,12 @@ def run_app_backups(cfg, days, app_filter=None, quiet=False, out=print):
         level, state = app_backup_state(a, now_ms)
         rows.append((level, a, state))
     rows.sort(key=lambda r: (r[0] != "problem", (r[1].get("name") or "").lower()))
+    return now, rows
+
+
+def run_app_backups(cfg, days, app_filter=None, quiet=False, out=print):
+    """HAP's own app backups for every app: schedule, last backup, status, last days."""
+    now, rows = read_app_backups(cfg, days, app_filter)
     problems = [r for r in rows if r[0] == "problem"]
     scheduled = sum(1 for _, a, _ in rows if a.get("appStatus") == 1 and (a.get("task") or {}).get("on"))
     ok = sum(1 for r in rows if r[0] == "ok")
@@ -2682,16 +2775,138 @@ def run_app_backups(cfg, days, app_filter=None, quiet=False, out=print):
         f"{fit(strip_head, sw)}  STATUS")
     today = now.date()
     for _, a, state in shown:
-        latest = a.get("latest")
-        when = f"{local_time(latest['time']):%Y-%m-%d %H:%M}" if latest and latest.get("time") else "-"
         out(f"{fit(a.get('name') or a.get('id'), width)}  {fit(schedule_text(a.get('task')), 17)} "
-            f"{fit(when, 16)} {a.get('kept', 0):&gt;4}  {fit(day_strip(a.get('recent') or [], days, today), sw)}  "
-            f"{state}")
+            f"{fit(last_backup_text(a) or '-', 16)} {a.get('kept', 0):&gt;4}  "
+            f"{fit(day_strip(a.get('recent') or [], days, today), sw)}  {state}")
     out("")
     first = today - dt.timedelta(days=days - 1)
     out(f"{days} DAYS: {first:%m-%d} to {today:%m-%d}, today last. + done, x failed, ~ queued or running, . none")
     out(f"result: {summary}")
     return EXIT_APP_BACKUPS if problems else EXIT_OK
+
+
+# ---------------------------------------------------------------- status in a HAP worksheet
+
+# --report sends what --status and --app-backups show to a HAP workflow with a webhook trigger, one
+# request per row. The workflow finds the record with the same key and updates it, or creates it.
+# Values that do not apply to a row are left out.
+REPORT_TIMEOUT = 30
+RUN_OVERDUE_HOURS = 48        # as in --check
+
+
+def report_row(key, kind, name, state, attention, when, **more):
+    return {"key": key, "type": kind, "name": name, "status": state,
+            "needs_attention": "Yes" if attention else "No", "last_backup": when, **more}
+
+
+def minute_text(iso):
+    return f"{dt.datetime.fromisoformat(iso):%Y-%m-%d %H:%M}" if iso else ""
+
+
+def set_counts(base, name):
+    """Files, size, missing and failed of a backup set, and when it finished (summary.txt)."""
+    sm = read_summary(os.path.join(base, name, "summary.txt"))
+    counts = {k: int(sm[f]) for k, f in (("files", "files_copied"), ("missing", "missing"),
+                                         ("failed", "copy_failures")) if sm.get(f, "").isdigit()}
+    if sm.get("bytes_copied", "").isdigit():
+        counts["size"] = human(int(sm["bytes_copied"]))
+    return counts, sm.get("finished")
+
+
+def last_run_state(last, now):
+    """(needs attention, text) for the last attachment backup (last_run.json)."""
+    if not last:
+        return True, "NO BACKUP - no attachment backup has run yet"
+    hours = (now - dt.datetime.fromisoformat(last["finished"])).total_seconds() / 3600
+    if last["exit_code"] == EXIT_OK and hours &gt; RUN_OVERDUE_HOURS:
+        return True, f"OVERDUE - last run {age_text(hours)}"
+    return last["exit_code"] != EXIT_OK, f"{last['result']} - {last['message']}"
+
+
+def attachment_rows(cfg, now):
+    """--status: the last run, then every backup set, newest first. Only the last run asks for attention."""
+    base = cfg["BACKUP_DIR"]
+    sets, last = list_sets(base), read_last_run(base) or {}
+    attention, state = last_run_state(last, now)
+    counts = set_counts(base, last["set"])[0] if last.get("set") in sets else {}
+    rows = [report_row("last-run", "Attachment backup", "Last run", state, attention,
+                       minute_text(last.get("finished")), **counts)]
+    for name in reversed(sets):
+        counts, finished = set_counts(base, name)
+        failed = counts.get("failed")
+        rows.append(report_row(name, "Attachment backup", name, f"{failed} FAILED" if failed else "OK", False,
+                               minute_text(finished), **counts))
+    return rows
+
+
+def app_rows(cfg):
+    """--app-backups: one row per app; files = backup files the app keeps."""
+    now, apps = read_app_backups(cfg, 7)
+    return [report_row(a["id"], "App backup", a.get("name") or a["id"], state, level == "problem",
+                       last_backup_text(a), files=a.get("kept", 0), schedule=schedule_text(a.get("task")),
+                       last_days=day_strip(a.get("recent") or [], 7, now.date())) for level, a, state in apps]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib repeats a redirected POST as an empty GET, so a redirect is reported instead."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def send_row(url, row):
+    """POST one row. HAP answers HTTP 200 even when it knows no such workflow; "status": 1 means accepted,
+    and "instanceId" is the workflow run. A workflow that is not published accepts the row but starts no run."""
+    req = urllib.request.Request(url, json.dumps(row, ensure_ascii=False).encode("utf-8"), {
+        "Content-Type": "application/json; charset=utf-8", "User-Agent": f"hap-attachment-backup/{VERSION}"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=REPORT_TIMEOUT) as r:
+            body = r.read(65536).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        e.close()
+        to = e.headers.get("Location")
+        raise ReportError(f"HTTP {e.code}" + (f", redirected to {mask_url(to)} - put the final address in REPORT_URL"
+                                              if to else ""))
+    except (OSError, http.client.HTTPException) as e:          # URLError, TLS errors and timeouts are OSErrors
+        raise ReportError(f"cannot connect: {getattr(e, 'reason', None) or e}")
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict) or answer.get("status") != 1:
+        raise ReportError(f"HAP did not accept it, it answered: {short(body, 200)} - check that REPORT_URL is the "
+                          "webhook address of the workflow, and that its webhook has no custom return data")
+    run = answer.get("data")
+    if not (isinstance(run, dict) and run.get("instanceId")):
+        raise ReportError("HAP took the row but did not start the workflow - publish the workflow in HAP")
+
+
+def run_report(cfg, dry_run, out=print):
+    url, now = cfg["REPORT_URL"], dt.datetime.now().astimezone()
+    if not dry_run and not re.match(r"https?://[^/\s@]+/\S+$", url, re.I):
+        raise RuntimeError("REPORT_URL must be the webhook address from HAP, starting with https:// or http://")
+    rows, rc = attachment_rows(cfg, now), EXIT_OK
+    try:
+        rows[1:1] = app_rows(cfg)
+    except (RuntimeError, ValueError) as e:
+        log.error("app backups are missing from this report, they could not be read: %s", e)
+        rc = EXIT_FATAL
+    for n, row in enumerate(rows):
+        row["reported_at"] = f"{now:%Y-%m-%d %H:%M}"
+        if dry_run:
+            out(json.dumps(row, ensure_ascii=False))
+            continue
+        try:
+            send_row(url, row)
+        except ReportError as e:
+            raise RuntimeError(f"report to {mask_url(url)} stopped, {n} of {len(rows)} rows sent. "
+                               f"Row {row['name']!r}: {e}")
+        log.debug("sent %s: %s", row["name"], row["status"])
+    attention = sum(r["needs_attention"] == "Yes" for r in rows)
+    RESULT["summary"] = (f"report: {len(rows)} rows " + ("(dry run, nothing sent)" if dry_run else
+                                                         f"sent to {mask_url(url)}") + f", {attention} need attention")
+    log.info("%s", RESULT["summary"])
+    return rc
 
 
 def tail_lines(path, max_bytes=8 &lt;&lt; 20):
@@ -2739,9 +2954,10 @@ def masked_conf_text(path):
     out = []
     with open(path, encoding="utf-8") as f:
         for line in f:
-            key = line.split("=", 1)[0].strip().upper()
-            if "=" in line and not line.lstrip().startswith("#") and re.search(r"PASS|SECRET|TOKEN|KEY$", key):
-                line = f"{line.split('=', 1)[0]}=***\n"
+            key, _, val = line.partition("=")
+            if val.strip() and not line.lstrip().startswith("#") and re.search(
+                    r"PASS|SECRET|TOKEN|KEY$|^REPORT_URL$", key.strip().upper()):
+                line = f"{key}=***\n"
             out.append(mask(line))
     return "".join(out)
 
@@ -2851,6 +3067,9 @@ def parse_args():
     g.add_argument("--app-backups", nargs="?", const=7, type=int, metavar="DAYS",
                    help="show HAP's own app backups (.mdy) of every app: schedule, last backup, status and "
                         "the last DAYS days (default 7). With --quiet, prints only apps that need attention")
+    g.add_argument("--report", action="store_true",
+                   help="send the results of --status and --app-backups to a HAP worksheet (REPORT_URL in "
+                        "backup.conf). With --dry-run, prints the rows instead")
     f = ap.add_argument_group("filters for --find-removed and --app-backups (name or ID, not case sensitive)")
     f.add_argument("--app", metavar="NAME", help="--app-backups takes only this filter")
     f.add_argument("--worksheet", metavar="NAME")
@@ -2876,6 +3095,8 @@ def main():
         cmd = "bundle"
     elif a.app_backups is not None:
         cmd = "appbackups"
+    elif a.report:
+        cmd = "report"
     elif a.verify:
         cmd = "verify"
     elif a.restore_storage:
@@ -2901,13 +3122,16 @@ def main():
         return run_status(cfg)
     if cmd == "log":
         return run_show_log(cfg, a.log)
+    if cmd == "report" and not cfg["REPORT_URL"] and not a.dry_run:      # the schedule runs --report every day
+        print(f"REPORT_URL is empty in {a.conf}: the report to HAP is off, nothing was sent.")
+        return EXIT_FATAL
 
     mode = "full" if a.full else "incr"
     what = {"backup": f"backup mode={'full' if a.full else 'incremental'}", "verify": f"verify {a.verify}",
             "restore": f"restore-storage {a.restore_storage}", "check": "check",
             "removed": f"find-removed {a.find_removed}", "bundle": "support-bundle",
-            "appbackups": f"app-backups {a.app_backups}"}[cmd]
-    what += " (dry run)" if a.dry_run and cmd in ("backup", "restore", "removed") else ""
+            "appbackups": f"app-backups {a.app_backups}", "report": "report"}[cmd]
+    what += " (dry run)" if a.dry_run and cmd in ("backup", "restore", "removed", "report") else ""
     started, t0 = now_iso(), time.monotonic()
     RESULT.update({"run_id": RUN_ID, "started": started, "mode": mode if cmd == "backup" else cmd})
     log.info("start: %s - version %s, host %s, user %s, pid %d, %s", what, VERSION, socket.gethostname(),
@@ -2932,6 +3156,8 @@ def main():
             rc = run_bundle(cfg, a.conf, warns, a.support_bundle)
         elif cmd == "appbackups":
             rc = run_app_backups(cfg, a.app_backups, a.app, a.quiet)
+        elif cmd == "report":
+            rc = run_report(cfg, a.dry_run)
         elif cmd == "verify":
             rc = run_verify(cfg, a.verify)
         elif cmd == "restore":
@@ -3116,6 +3342,11 @@ RECORD_FOLDERS=no
 INCLUDE_APPS=
 EXCLUDE_APPS=
 
+# ---- Backup status in a HAP worksheet (optional). Empty = off.
+# Webhook address of a HAP workflow. --report sends the results of --status and --app-backups to it,
+# every day at 09:30. Keep the address private: whoever has it can send data. Setup: see README.md.
+REPORT_URL=
+
 # ---- Logging
 LOG_FILE=/var/log/hap-attachment-backup.log
 # INFO for daily use. DEBUG logs every command and every file - use it while troubleshooting,
@@ -3128,7 +3359,7 @@ COPY_TIMEOUT=3600</code></pre></div></details>
         </div>
       </section>
 
-      <footer>HAP Attachment Backup 1.4.1 &middot; <a href="https://github.com/ChaiBoonHong/hap-attachment-backup">github.com/ChaiBoonHong/hap-attachment-backup</a> &middot; MIT licence</footer>
+      <footer>HAP Attachment Backup 1.5.0 &middot; <a href="https://github.com/ChaiBoonHong/hap-attachment-backup">github.com/ChaiBoonHong/hap-attachment-backup</a> &middot; MIT licence</footer>
     </main>
   </div>
 </div>

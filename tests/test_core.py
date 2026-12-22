@@ -1,8 +1,11 @@
 """Unit tests for the parts that do not need Docker or HAP: python3 -m unittest discover -s tests"""
 
+import http.server
+import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -272,3 +275,130 @@ class AppBackups(unittest.TestCase):
         self.assertEqual(hb.fit("应付账款", 10), "应付账款  ")
         self.assertEqual(hb.disp_width(hb.fit("定时备份_应付账款部门", 10)), 10)
         self.assertEqual(hb.fit("Account Payable Dept", 10), "Account ..")
+
+
+class Webhook(http.server.BaseHTTPRequestHandler):
+    """Stands in for HAP: keeps what it receives and gives the answer the test sets."""
+
+    def do_POST(self):
+        self.server.got.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.reply()
+
+    def do_GET(self):
+        self.server.got.append("GET")
+        self.reply()
+
+    def reply(self):
+        code, headers, body = self.server.answer
+        self.send_response(code)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class SendRow(unittest.TestCase):
+    ROW = {"key": "last-run", "name": "\u5e94\u4ed8\u8d26\u6b3e", "files": 3}
+
+    def setUp(self):
+        self.hap = http.server.HTTPServer(("127.0.0.1", 0), Webhook)
+        self.hap.got = []                                              # below: HAP's standard answer
+        self.hap.answer = (200, {}, '{"status":1,"data":{"sourceId":"a","instanceId":"b"},'
+                                    '"msg":"\u6210\u529f"}'.encode())
+        self.url = f"http://127.0.0.1:{self.hap.server_port}/api/workflow/hooks/secret-id"
+        threading.Thread(target=self.hap.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.hap.shutdown()
+        self.hap.server_close()
+
+    def error(self, code, body=b"", **headers):
+        self.hap.answer = (code, headers, body)
+        with self.assertRaises(hb.ReportError) as e:
+            hb.send_row(self.url, self.ROW)
+        self.assertNotIn("secret-id", str(e.exception))
+        return str(e.exception)
+
+    def test_accepted(self):
+        hb.send_row(self.url, self.ROW)
+        self.assertEqual(self.hap.got, [self.ROW])
+
+    def test_http_200_is_not_enough(self):
+        # what HAP answers for an address it does not know
+        self.assertIn("did not accept", self.error(200, '{"status":2,"msg":"\u672a\u627e\u5230\u6d41\u7a0b"}'.encode()))
+        for body in (b'{"msg":"Missing required parameter"}', b"<html>sign in</html>", b"[]", b""):
+            self.assertIn("did not accept", self.error(200, body))
+
+    def test_workflow_not_published(self):
+        # HAP's answer when the workflow is not published or is switched off: accepted, but no run
+        for body in ('{"status":1,"data":{"sourceId":"a"},"msg":"\u6210\u529f"}'.encode(), b'{"status":1}'):
+            self.assertIn("publish the workflow", self.error(200, body))
+
+    def test_http_error(self):
+        self.assertEqual(self.error(502), "HTTP 502")
+
+    def test_redirect_is_reported_not_followed(self):
+        self.assertIn("redirected to https://hap.example.com/***",
+                      self.error(301, Location="https://hap.example.com/api/workflow/hooks/secret-id"))
+        self.error(302, Location=self.url)
+        self.assertEqual(self.hap.got, [self.ROW, self.ROW])                     # never repeated as a GET
+
+    def test_no_connection(self):
+        self.tearDown()
+        try:
+            self.assertIn("cannot connect", self.error(200))
+        finally:
+            self.setUp()
+
+
+class ReportRows(unittest.TestCase):
+    NOW = hb.dt.datetime.fromisoformat("2026-12-19T09:30:00+08:00")
+    LAST = {"finished": "2026-12-19T02:00:21+08:00", "exit_code": 0, "result": "OK", "message": "48 files",
+            "set": "incr-2026-12-19_0200"}
+
+    def test_last_run_state(self):
+        self.assertEqual(hb.last_run_state(self.LAST, self.NOW), (False, "OK - 48 files"))
+        failed = dict(self.LAST, exit_code=2, result="COPY_FAILED", message="7 copy failures")
+        self.assertEqual(hb.last_run_state(failed, self.NOW), (True, "COPY_FAILED - 7 copy failures"))
+        old = dict(self.LAST, finished="2026-12-16T02:00:21+08:00")
+        self.assertEqual(hb.last_run_state(old, self.NOW), (True, "OVERDUE - last run 3 days ago"))
+        self.assertTrue(hb.last_run_state({}, self.NOW)[0])
+
+    def test_attachment_rows(self):
+        with tempfile.TemporaryDirectory() as base:
+            for name, failed in (("full-2026-12-13_0200", 6), ("incr-2026-12-19_0200", 0)):
+                os.makedirs(os.path.join(base, name))
+                with open(os.path.join(base, name, "summary.txt"), "w") as f:
+                    f.write(f"files_copied=48\nbytes_copied=2048\nmissing=9\ncopy_failures={failed}\n"
+                            f"finished={name[5:15]}T02:00:20+08:00\n")
+            hb.save_json(os.path.join(base, "last_run.json"), self.LAST)
+            rows = hb.attachment_rows({"BACKUP_DIR": base}, self.NOW)
+            self.assertEqual([r["key"] for r in rows], ["last-run", "incr-2026-12-19_0200", "full-2026-12-13_0200"])
+            self.assertEqual([r["status"] for r in rows], ["OK - 48 files", "OK", "6 FAILED"])
+            self.assertEqual([r["needs_attention"] for r in rows], ["No", "No", "No"])
+            self.assertEqual(rows[2], {
+                "key": "full-2026-12-13_0200", "type": "Attachment backup", "name": "full-2026-12-13_0200",
+                "status": "6 FAILED", "needs_attention": "No", "last_backup": "2026-12-13 02:00", "files": 48,
+                "missing": 9, "failed": 6, "size": "2.0 KB"})
+        with tempfile.TemporaryDirectory() as base:                               # nothing backed up yet
+            rows = hb.attachment_rows({"BACKUP_DIR": base}, self.NOW)
+            self.assertEqual([(r["key"], r["needs_attention"], r["last_backup"]) for r in rows],
+                             [("last-run", "Yes", "")])
+
+    def test_address_is_hidden(self):
+        url = "https://admin:pw@hap.example.com:8880/api/workflow/hooks/secret-id"
+        self.assertEqual(hb.mask_url(url), "https://hap.example.com:8880/***")
+        self.assertEqual(hb.mask_url("not a url"), "***")
+        self.assertEqual(hb.cfg_for_log(dict(hb.DEFAULTS, REPORT_URL=url))["REPORT_URL"],
+                         "https://hap.example.com:8880/***")
+        self.assertEqual(hb.cfg_for_log(hb.DEFAULTS)["REPORT_URL"], "")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "backup.conf")
+            for line, shown in ((f"REPORT_URL={url}\n", "REPORT_URL=***\n"), ("REPORT_URL=\n", "REPORT_URL=\n")):
+                with open(path, "w") as f:
+                    f.write(line)
+                self.assertEqual(hb.masked_conf_text(path), shown)

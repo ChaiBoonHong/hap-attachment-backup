@@ -10,9 +10,10 @@ HAP's own app backup saves apps, worksheets, workflows, views and records, but n
 
 - Every file type in every attachment field, from records that are not in the recycle bin.
 - Full copy every Sunday at 02:00, new files only Monday to Saturday at 02:00, or any time by hand.
-- Reads HAP only. The optional storage restore writes only files that are missing.
+- Reads HAP only. The optional storage restore writes only files that are missing, and the optional report sends rows to a webhook you set up.
 - Every run is logged. `--check` tests the server, `--debug` logs every command and file, and `--support-bundle` packs everything support needs.
 - `--app-backups` shows HAP's own app backups (`.mdy`) of every app on one screen: schedule, last backup, status and the last 7 days. See [HAP app backups](#hap-app-backups-mdy).
+- `--report` sends both statuses to a HAP worksheet every day, so you can check them in HAP. See [Backup status in HAP](#backup-status-in-hap).
 - Python 3.8+ standard library only. Nothing to install in the HAP containers.
 
 **Step-by-step runbook:** https://chaiboonhong.github.io/hap-attachment-backup/ (install, check, logs and debugging, troubleshooting, restore, hand-over checklist).
@@ -30,7 +31,7 @@ This downloads the latest release, installs it to `/opt/hap-attachment-backup`, 
 Options go after `bash -s --`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh | sudo bash -s -- --version v1.4.1   # a given release
+curl -fsSL https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh | sudo bash -s -- --version v1.5.0   # a given release
 curl -fsSL https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh | sudo bash -s -- --no-cron          # no schedule
 curl -fsSL https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh | sudo bash -s -- /srv/hap-backup    # another folder
 ```
@@ -38,9 +39,9 @@ curl -fsSL https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/
 Without the one-liner (for example on a server without internet access, copy the release file over first):
 
 ```bash
-curl -fsSLO https://github.com/ChaiBoonHong/hap-attachment-backup/archive/refs/tags/v1.4.1.tar.gz
-tar xzf v1.4.1.tar.gz
-sudo bash hap-attachment-backup-1.4.1/install.sh
+curl -fsSLO https://github.com/ChaiBoonHong/hap-attachment-backup/archive/refs/tags/v1.5.0.tar.gz
+tar xzf v1.5.0.tar.gz
+sudo bash hap-attachment-backup-1.5.0/install.sh
 ```
 
 Or with git: `git clone https://github.com/ChaiBoonHong/hap-attachment-backup.git && sudo bash hap-attachment-backup/install.sh`
@@ -109,6 +110,7 @@ result: 0 failed, 1 warnings - ready to back up
 | `hap-attachment-backup --restore-storage SET [--dry-run]` | Puts files back into HAP storage at their original path, only where they are missing. Never overwrites. |
 | `hap-attachment-backup --status` | Backup sets with file counts and sizes, last run, whether a run is active, schedule. |
 | `hap-attachment-backup --app-backups [DAYS]` | HAP's own app backups (`.mdy`) of every app: schedule, last backup, status and the last DAYS days (default 7). `--app NAME` for one app; `--quiet` prints only apps that need attention. See [HAP app backups](#hap-app-backups-mdy). |
+| `hap-attachment-backup --report [--dry-run]` | Sends the results of `--status` and `--app-backups` to a HAP worksheet (`REPORT_URL`). `--dry-run` prints the rows instead. See [Backup status in HAP](#backup-status-in-hap). |
 | `hap-attachment-backup --log [N]` | The log of the last backup run, or the last N log lines. |
 | `hap-attachment-backup --support-bundle [DIR]` | Packs check, status, settings (passwords hidden), recent log and system details into a `.tar.gz` (default `/tmp`). |
 
@@ -159,6 +161,60 @@ result: 5 apps, 4 with a schedule: 2 OK, 2 need attention, 1 without a schedule
 | `no schedule` | Regular Backup is off for this app. Information only. |
 
 `--app-backups 14` shows 14 days (up to 60), `--app "Sales Orders"` shows one app. Times are server time. It reads MongoDB only and does not need attachment backups to be set up. Problems are also written to the log as warnings, and the exit code is `5` when an app needs attention, so monitoring tools can run `--app-backups --quiet`. The physical `.mdy` files are kept in HAP storage (`mdoc/backupapp/<date>/` under HAP's storage folder); download them from Backup & Restore rather than copying them from disk.
+
+## Backup status in HAP
+
+`--report` sends what `--status` and `--app-backups` show to a HAP worksheet, every day at 09:30, so nobody has to log in to the server to check. The server sends the data to a HAP workflow; HAP does not connect to the server or to MongoDB. It is off until `REPORT_URL` is set.
+
+**1. Worksheet.** In any HAP app, create a worksheet, for example "Backup Status", with these fields:
+
+| Field | Type | Parameter | Content |
+|---|---|---|---|
+| Name (title field) | Text | `name` | App name, backup set, or `Last run` |
+| Type | Text | `type` | `App backup` or `Attachment backup` |
+| Status | Text | `status` | As in `--app-backups`; for the last run, its result and message |
+| Needs Attention | Text | `needs_attention` | `Yes` or `No` |
+| Last Backup | Text | `last_backup` | Server time, `2026-12-22 08:40` |
+| Files | Number | `files` | Files in the set; for an app, the backup files it keeps |
+| Size | Text | `size` | Size of the set |
+| Missing | Number | `missing` | Attachments without a file in HAP |
+| Failed | Number | `failed` | Files that could not be copied |
+| Schedule | Text | `schedule` | The app's Regular Backup |
+| Last 7 Days | Text | `last_days` | One mark per day, as in `--app-backups` |
+| Reported At | Text | `reported_at` | When the server sent the row |
+| Key | Text | `key` | Finds the record again; do not change it |
+
+**2. Workflow.** Create a workflow with the trigger **Webhook**:
+
+1. Webhook node: click **Copy Link**, then choose **Generate from request example**. Within 3 minutes, run this on the server, with the copied address:
+
+   ```bash
+   curl -sS '<webhook address>' -H 'Content-Type: application/json' -d '{
+     "key": "sample", "type": "App backup", "name": "Sales Orders", "status": "OK", "needs_attention": "No",
+     "last_backup": "2026-12-22 08:40", "files": 7, "size": "12.4 MB", "missing": 0, "failed": 0,
+     "schedule": "daily", "last_days": "+++++++", "reported_at": "2026-12-22 09:30"}'
+   ```
+
+   The 13 parameters appear in the **Parameter List**, under **Request Body**. Set `key` as **Required**. Leave everything below them as it is; if **Custom Return Data** is shown, leave it empty. Save.
+2. **Get Single Data** > **Query worksheet**: the worksheet, with the filter Key equals `key`. When no data is retrieved: **Continue after adding new record to the worksheet**, with Key = `key`.
+3. **Update Records**: the record from step 2. Set every other field to its parameter.
+4. Optional: a **Branch** with the condition `needs_attention` equals `Yes`, then **Send Internal Notification** with `name` and `status`.
+5. **Publish** the workflow. Until then, HAP accepts the rows but saves nothing.
+
+**3. Server.** Put the address in `backup.conf` and send the first report:
+
+```bash
+printf '\nREPORT_URL=%s\n' '<webhook address>' | sudo tee -a /opt/hap-attachment-backup/backup.conf
+sudo hap-attachment-backup --report
+```
+
+It prints `report: 37 rows sent to https://hap.example.com/***, 2 need attention`, and the rows appear in the worksheet a few seconds later. From then on the schedule sends it every day. Each row is one run of the workflow. Rows are updated in place, and the rows of old backup sets stay as history. An app deleted from HAP keeps its last row; delete that record yourself.
+
+**4. Views.** One view per command: "Attachment backups" (Type is `Attachment backup`, newest Last Backup first) and "App backups" (Type is `App backup`, Needs Attention `Yes` first).
+
+**Know when reports stop.** If the server or its schedule is down, no report arrives and nothing warns you. Add a second workflow with a **Scheduled** trigger, daily at 10:00: **Get Single Data** where Key equals `last-run` and Last Modified Time is Today; when no data is retrieved, choose the last option (**Terminate ...**). Then add a **Branch**, choose **Add search result branch**, and put **Send Internal Notification** in the branch without data.
+
+`--report --dry-run` prints the rows and sends nothing. Keep the address private: whoever has it can send data to the workflow. It is hidden in the log and the support bundle.
 
 ## Logs and debugging
 
@@ -221,6 +277,10 @@ Start with `sudo hap-attachment-backup --check`. Common messages:
 | `backup.conf line N: unknown setting` | Typo in a setting name | Correct it; the line is ignored until then |
 | `python3 not found` / `Python 3.8 or later is required` | Old or missing Python | `apt install python3` or `dnf install python3` |
 | `restore-storage: 0 restored, N already in storage` | The attachments were removed from records; their files are still in storage | Use `--find-removed` (Restore A) |
+| `report ... HAP did not accept it` | The webhook address is wrong (HAP answers `"status":2` for an address it does not know), or the Webhook node has custom return data | Copy the address from the Webhook node again, and leave **Custom Return Data** empty |
+| `report ... did not start the workflow` | The workflow is not published, or it is switched off | Publish it in HAP, then run `--report` again |
+| `--report` sends the rows, but the worksheet stays empty | A step of the workflow failed or is not set up | Look at the workflow's history in HAP |
+| `report ... certificate verify failed` | The server does not trust HAP's certificate (self-signed, or from an internal CA) | Add the CA certificate to the server's trusted certificates, for example with `update-ca-certificates` |
 | No run at 02:00 | Cron stopped or schedule missing | `--check` shows both; `systemctl enable --now cron` (or `crond`) |
 | `could not install logrotate` (installer) or `[FAIL] logrotate is not installed` | The package manager cannot reach a repository, or logrotate was removed | `apt install logrotate` or `dnf install logrotate` (or from OS media), then run `install.sh` again |
 | `logrotate is installed but does not run daily` | `logrotate.timer` is disabled | `systemctl enable --now logrotate.timer` |
@@ -244,6 +304,7 @@ Start with `sudo hap-attachment-backup --check`. Common messages:
 | `TITLE_MAX_CHARS`, `NAME_MAX_CHARS` | `100`, `150` | Longer titles and names are shortened |
 | `RECORD_FOLDERS` | `no` | `yes` puts each record's files in a folder named after its title: `<App>/<Worksheet>/<title>/<title>_<file>` |
 | `INCLUDE_APPS`, `EXCLUDE_APPS` | empty | Comma-separated app IDs or names; empty means all apps |
+| `REPORT_URL` | empty | Webhook address for `--report`; empty means off |
 | `LOG_FILE` | `/var/log/hap-attachment-backup.log` | Log file |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 | `EXPORT_TIMEOUT`, `COPY_TIMEOUT` | `3600` | Seconds for the MongoDB export, and for copying one file |
@@ -255,9 +316,10 @@ Start with `sudo hap-attachment-backup --check`. Common messages:
 ```
 0 2 * * 0   root /opt/hap-attachment-backup/hap-attachment-backup.sh --full --quiet >/dev/null 2>&1
 0 2 * * 1-6 root /opt/hap-attachment-backup/hap-attachment-backup.sh --incremental --quiet >/dev/null 2>&1
+30 9 * * *  root /opt/hap-attachment-backup/hap-attachment-backup.sh --report --quiet >/dev/null 2>&1
 ```
 
-The first two fields are minute and hour: `30 3 * * 0` is Sunday 03:30. Output goes to the log file, not to cron mail.
+The first two fields are minute and hour: `30 3 * * 0` is Sunday 03:30. The 09:30 line does nothing while `REPORT_URL` is empty. Output goes to the log file, not to cron mail.
 
 ## Backup layout
 
@@ -365,7 +427,7 @@ sudo bash /opt/hap-attachment-backup/install.sh --uninstall
 | `logrotate` package | Installed if missing, with `logrotate.timer` turned on; left in place on uninstall |
 | `/data/hap-attachment-backup/` | Backups |
 
-MongoDB and storage are only read. `--restore-storage` writes to storage, and only files that are missing. Run `--dry-run` after each HAP upgrade: an upgrade can change how attachments are stored.
+MongoDB and storage are only read. `--restore-storage` writes to storage, and only files that are missing. `--report` sends rows to the HAP webhook in `REPORT_URL`. Run `--dry-run` after each HAP upgrade: an upgrade can change how attachments are stored.
 
 ## License
 

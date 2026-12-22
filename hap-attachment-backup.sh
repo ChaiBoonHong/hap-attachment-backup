@@ -2,7 +2,8 @@
 # HAP attachment backup - entry point for cron and manual runs.
 #
 #   hap-attachment-backup [--full | --incremental | --verify [SET] | --restore-storage SET
-#                          | --check | --status | --log [N] | --support-bundle [DIR]]
+#                          | --check | --status | --app-backups [DAYS] | --report | --log [N]
+#                          | --support-bundle [DIR]]
 #                         [--dry-run] [--debug] [--quiet]
 #
 # The Python script writes its own log (LOG_FILE in backup.conf) and stops a second
