@@ -20,6 +20,7 @@ Every run is logged to LOG_FILE (backup.conf). --debug logs each command and
 each file. --check tests the server, --status shows the backups, --log shows
 the last backup run, --support-bundle packs logs and settings for support.
 --app-backups shows HAP's own app backups (.mdy) of every app on one screen.
+--report sends both statuses to a HAP worksheet through a webhook (REPORT_URL).
 
 Python 3.8+ standard library only. See README.md.
 """
@@ -30,6 +31,7 @@ import csv
 import datetime as dt
 import errno
 import hashlib
+import http.client
 import io
 import json
 import logging
@@ -48,8 +50,10 @@ import threading
 import time
 import traceback
 import unicodedata
+import urllib.error
+import urllib.request
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARK = "HAPBK\t"
 INFO_MARK = "HAPBK_INFO\t"
@@ -78,6 +82,7 @@ DEFAULTS = {
     "RECORD_FOLDERS": "no",
     "INCLUDE_APPS": "",
     "EXCLUDE_APPS": "",
+    "REPORT_URL": "",
     "LOG_FILE": "/var/log/hap-attachment-backup.log",
     "LOG_LEVEL": "INFO",
     "EXPORT_TIMEOUT": "3600",
@@ -117,6 +122,10 @@ class ConfigError(Exception):
 
 class CopyError(RuntimeError):
     """One file could not be read from HAP storage (the run continues)."""
+
+
+class ReportError(RuntimeError):
+    """HAP did not take a row of --report."""
 
 
 # ---------------------------------------------------------------- logging
@@ -208,6 +217,12 @@ def mask(text):
     return re.sub(r"(mongodb(?:\+srv)?://[^:/@\s]+:)[^@\s]+@", r"\1***@", str(text))
 
 
+def mask_url(url):
+    """Only the server of an address: whoever has a webhook address can send data to it."""
+    m = re.match(r"(https?://)(?:[^/@\s]*@)?([^/?#\s]+)", url, re.I)
+    return f"{m.group(1)}{m.group(2)}/***" if m else "***"
+
+
 def short(text, n=400):
     text = (text or "").strip()
     return text if len(text) <= n else "..." + text[-n:]
@@ -290,7 +305,9 @@ def load_conf(path):
 
 
 def cfg_for_log(cfg):
-    return {k: (mask(cfg[k]) if isinstance(cfg[k], str) else cfg[k]) for k in DEFAULTS}
+    shown = {k: (mask(cfg[k]) if isinstance(cfg[k], str) else cfg[k]) for k in DEFAULTS}
+    shown["REPORT_URL"] = cfg["REPORT_URL"] and mask_url(cfg["REPORT_URL"])
+    return shown
 
 
 # ---------------------------------------------------------------- commands on the host
@@ -1728,8 +1745,13 @@ def day_strip(recent, days, today):
     return out
 
 
-def run_app_backups(cfg, days, app_filter=None, quiet=False, out=print):
-    """HAP's own app backups for every app, read from MongoDB: schedule, last backup, status, last days."""
+def last_backup_text(app):
+    latest = app.get("latest")
+    return f"{local_time(latest['time']):%Y-%m-%d %H:%M}" if latest and latest.get("time") else ""
+
+
+def read_app_backups(cfg, days, app_filter=None):
+    """(now, [(level, app, state)]) for every app, read from MongoDB; apps that need attention first."""
     if not 1 <= days <= 60:
         raise RuntimeError(f"--app-backups DAYS must be 1 to 60, not {days}")
     resolve(cfg)
@@ -1754,6 +1776,12 @@ def run_app_backups(cfg, days, app_filter=None, quiet=False, out=print):
         level, state = app_backup_state(a, now_ms)
         rows.append((level, a, state))
     rows.sort(key=lambda r: (r[0] != "problem", (r[1].get("name") or "").lower()))
+    return now, rows
+
+
+def run_app_backups(cfg, days, app_filter=None, quiet=False, out=print):
+    """HAP's own app backups for every app: schedule, last backup, status, last days."""
+    now, rows = read_app_backups(cfg, days, app_filter)
     problems = [r for r in rows if r[0] == "problem"]
     scheduled = sum(1 for _, a, _ in rows if a.get("appStatus") == 1 and (a.get("task") or {}).get("on"))
     ok = sum(1 for r in rows if r[0] == "ok")
@@ -1778,16 +1806,138 @@ def run_app_backups(cfg, days, app_filter=None, quiet=False, out=print):
         f"{fit(strip_head, sw)}  STATUS")
     today = now.date()
     for _, a, state in shown:
-        latest = a.get("latest")
-        when = f"{local_time(latest['time']):%Y-%m-%d %H:%M}" if latest and latest.get("time") else "-"
         out(f"{fit(a.get('name') or a.get('id'), width)}  {fit(schedule_text(a.get('task')), 17)} "
-            f"{fit(when, 16)} {a.get('kept', 0):>4}  {fit(day_strip(a.get('recent') or [], days, today), sw)}  "
-            f"{state}")
+            f"{fit(last_backup_text(a) or '-', 16)} {a.get('kept', 0):>4}  "
+            f"{fit(day_strip(a.get('recent') or [], days, today), sw)}  {state}")
     out("")
     first = today - dt.timedelta(days=days - 1)
     out(f"{days} DAYS: {first:%m-%d} to {today:%m-%d}, today last. + done, x failed, ~ queued or running, . none")
     out(f"result: {summary}")
     return EXIT_APP_BACKUPS if problems else EXIT_OK
+
+
+# ---------------------------------------------------------------- status in a HAP worksheet
+
+# --report sends what --status and --app-backups show to a HAP workflow with a webhook trigger, one
+# request per row. The workflow finds the record with the same key and updates it, or creates it.
+# Values that do not apply to a row are left out.
+REPORT_TIMEOUT = 30
+RUN_OVERDUE_HOURS = 48        # as in --check
+
+
+def report_row(key, kind, name, state, attention, when, **more):
+    return {"key": key, "type": kind, "name": name, "status": state,
+            "needs_attention": "Yes" if attention else "No", "last_backup": when, **more}
+
+
+def minute_text(iso):
+    return f"{dt.datetime.fromisoformat(iso):%Y-%m-%d %H:%M}" if iso else ""
+
+
+def set_counts(base, name):
+    """Files, size, missing and failed of a backup set, and when it finished (summary.txt)."""
+    sm = read_summary(os.path.join(base, name, "summary.txt"))
+    counts = {k: int(sm[f]) for k, f in (("files", "files_copied"), ("missing", "missing"),
+                                         ("failed", "copy_failures")) if sm.get(f, "").isdigit()}
+    if sm.get("bytes_copied", "").isdigit():
+        counts["size"] = human(int(sm["bytes_copied"]))
+    return counts, sm.get("finished")
+
+
+def last_run_state(last, now):
+    """(needs attention, text) for the last attachment backup (last_run.json)."""
+    if not last:
+        return True, "NO BACKUP - no attachment backup has run yet"
+    hours = (now - dt.datetime.fromisoformat(last["finished"])).total_seconds() / 3600
+    if last["exit_code"] == EXIT_OK and hours > RUN_OVERDUE_HOURS:
+        return True, f"OVERDUE - last run {age_text(hours)}"
+    return last["exit_code"] != EXIT_OK, f"{last['result']} - {last['message']}"
+
+
+def attachment_rows(cfg, now):
+    """--status: the last run, then every backup set, newest first. Only the last run asks for attention."""
+    base = cfg["BACKUP_DIR"]
+    sets, last = list_sets(base), read_last_run(base) or {}
+    attention, state = last_run_state(last, now)
+    counts = set_counts(base, last["set"])[0] if last.get("set") in sets else {}
+    rows = [report_row("last-run", "Attachment backup", "Last run", state, attention,
+                       minute_text(last.get("finished")), **counts)]
+    for name in reversed(sets):
+        counts, finished = set_counts(base, name)
+        failed = counts.get("failed")
+        rows.append(report_row(name, "Attachment backup", name, f"{failed} FAILED" if failed else "OK", False,
+                               minute_text(finished), **counts))
+    return rows
+
+
+def app_rows(cfg):
+    """--app-backups: one row per app; files = backup files the app keeps."""
+    now, apps = read_app_backups(cfg, 7)
+    return [report_row(a["id"], "App backup", a.get("name") or a["id"], state, level == "problem",
+                       last_backup_text(a), files=a.get("kept", 0), schedule=schedule_text(a.get("task")),
+                       last_days=day_strip(a.get("recent") or [], 7, now.date())) for level, a, state in apps]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib repeats a redirected POST as an empty GET, so a redirect is reported instead."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def send_row(url, row):
+    """POST one row. HAP answers HTTP 200 even when it knows no such workflow; "status": 1 means accepted,
+    and "instanceId" is the workflow run. A workflow that is not published accepts the row but starts no run."""
+    req = urllib.request.Request(url, json.dumps(row, ensure_ascii=False).encode("utf-8"), {
+        "Content-Type": "application/json; charset=utf-8", "User-Agent": f"hap-attachment-backup/{VERSION}"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=REPORT_TIMEOUT) as r:
+            body = r.read(65536).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        e.close()
+        to = e.headers.get("Location")
+        raise ReportError(f"HTTP {e.code}" + (f", redirected to {mask_url(to)} - put the final address in REPORT_URL"
+                                              if to else ""))
+    except (OSError, http.client.HTTPException) as e:          # URLError, TLS errors and timeouts are OSErrors
+        raise ReportError(f"cannot connect: {getattr(e, 'reason', None) or e}")
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict) or answer.get("status") != 1:
+        raise ReportError(f"HAP did not accept it, it answered: {short(body, 200)} - check that REPORT_URL is the "
+                          "webhook address of the workflow, and that its webhook has no custom return data")
+    run = answer.get("data")
+    if not (isinstance(run, dict) and run.get("instanceId")):
+        raise ReportError("HAP took the row but did not start the workflow - publish the workflow in HAP")
+
+
+def run_report(cfg, dry_run, out=print):
+    url, now = cfg["REPORT_URL"], dt.datetime.now().astimezone()
+    if not dry_run and not re.match(r"https?://[^/\s@]+/\S+$", url, re.I):
+        raise RuntimeError("REPORT_URL must be the webhook address from HAP, starting with https:// or http://")
+    rows, rc = attachment_rows(cfg, now), EXIT_OK
+    try:
+        rows[1:1] = app_rows(cfg)
+    except (RuntimeError, ValueError) as e:
+        log.error("app backups are missing from this report, they could not be read: %s", e)
+        rc = EXIT_FATAL
+    for n, row in enumerate(rows):
+        row["reported_at"] = f"{now:%Y-%m-%d %H:%M}"
+        if dry_run:
+            out(json.dumps(row, ensure_ascii=False))
+            continue
+        try:
+            send_row(url, row)
+        except ReportError as e:
+            raise RuntimeError(f"report to {mask_url(url)} stopped, {n} of {len(rows)} rows sent. "
+                               f"Row {row['name']!r}: {e}")
+        log.debug("sent %s: %s", row["name"], row["status"])
+    attention = sum(r["needs_attention"] == "Yes" for r in rows)
+    RESULT["summary"] = (f"report: {len(rows)} rows " + ("(dry run, nothing sent)" if dry_run else
+                                                         f"sent to {mask_url(url)}") + f", {attention} need attention")
+    log.info("%s", RESULT["summary"])
+    return rc
 
 
 def tail_lines(path, max_bytes=8 << 20):
@@ -1835,9 +1985,10 @@ def masked_conf_text(path):
     out = []
     with open(path, encoding="utf-8") as f:
         for line in f:
-            key = line.split("=", 1)[0].strip().upper()
-            if "=" in line and not line.lstrip().startswith("#") and re.search(r"PASS|SECRET|TOKEN|KEY$", key):
-                line = f"{line.split('=', 1)[0]}=***\n"
+            key, _, val = line.partition("=")
+            if val.strip() and not line.lstrip().startswith("#") and re.search(
+                    r"PASS|SECRET|TOKEN|KEY$|^REPORT_URL$", key.strip().upper()):
+                line = f"{key}=***\n"
             out.append(mask(line))
     return "".join(out)
 
@@ -1947,6 +2098,9 @@ def parse_args():
     g.add_argument("--app-backups", nargs="?", const=7, type=int, metavar="DAYS",
                    help="show HAP's own app backups (.mdy) of every app: schedule, last backup, status and "
                         "the last DAYS days (default 7). With --quiet, prints only apps that need attention")
+    g.add_argument("--report", action="store_true",
+                   help="send the results of --status and --app-backups to a HAP worksheet (REPORT_URL in "
+                        "backup.conf). With --dry-run, prints the rows instead")
     f = ap.add_argument_group("filters for --find-removed and --app-backups (name or ID, not case sensitive)")
     f.add_argument("--app", metavar="NAME", help="--app-backups takes only this filter")
     f.add_argument("--worksheet", metavar="NAME")
@@ -1972,6 +2126,8 @@ def main():
         cmd = "bundle"
     elif a.app_backups is not None:
         cmd = "appbackups"
+    elif a.report:
+        cmd = "report"
     elif a.verify:
         cmd = "verify"
     elif a.restore_storage:
@@ -1997,13 +2153,16 @@ def main():
         return run_status(cfg)
     if cmd == "log":
         return run_show_log(cfg, a.log)
+    if cmd == "report" and not cfg["REPORT_URL"] and not a.dry_run:      # the schedule runs --report every day
+        print(f"REPORT_URL is empty in {a.conf}: the report to HAP is off, nothing was sent.")
+        return EXIT_FATAL
 
     mode = "full" if a.full else "incr"
     what = {"backup": f"backup mode={'full' if a.full else 'incremental'}", "verify": f"verify {a.verify}",
             "restore": f"restore-storage {a.restore_storage}", "check": "check",
             "removed": f"find-removed {a.find_removed}", "bundle": "support-bundle",
-            "appbackups": f"app-backups {a.app_backups}"}[cmd]
-    what += " (dry run)" if a.dry_run and cmd in ("backup", "restore", "removed") else ""
+            "appbackups": f"app-backups {a.app_backups}", "report": "report"}[cmd]
+    what += " (dry run)" if a.dry_run and cmd in ("backup", "restore", "removed", "report") else ""
     started, t0 = now_iso(), time.monotonic()
     RESULT.update({"run_id": RUN_ID, "started": started, "mode": mode if cmd == "backup" else cmd})
     log.info("start: %s - version %s, host %s, user %s, pid %d, %s", what, VERSION, socket.gethostname(),
@@ -2028,6 +2187,8 @@ def main():
             rc = run_bundle(cfg, a.conf, warns, a.support_bundle)
         elif cmd == "appbackups":
             rc = run_app_backups(cfg, a.app_backups, a.app, a.quiet)
+        elif cmd == "report":
+            rc = run_report(cfg, a.dry_run)
         elif cmd == "verify":
             rc = run_verify(cfg, a.verify)
         elif cmd == "restore":

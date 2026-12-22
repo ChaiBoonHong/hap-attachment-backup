@@ -133,9 +133,11 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 0 2 * * 0   root $DEST/hap-attachment-backup.sh --full --quiet >/dev/null 2>&1
 # Monday-Saturday 02:00 - new files only
 0 2 * * 1-6 root $DEST/hap-attachment-backup.sh --incremental --quiet >/dev/null 2>&1
+# Daily 09:30 - send the backup status to HAP; does nothing while REPORT_URL is empty in backup.conf
+30 9 * * *  root $DEST/hap-attachment-backup.sh --report --quiet >/dev/null 2>&1
 EOF
   chmod 0644 "$CRON_FILE"
-  say "schedule $CRON_FILE (Sunday 02:00 full, Monday-Saturday 02:00 new files)"
+  say "schedule $CRON_FILE (Sunday 02:00 full, Monday-Saturday 02:00 new files, 09:30 report to HAP if set up)"
 else
   say "no schedule installed (--no-cron)"
 fi

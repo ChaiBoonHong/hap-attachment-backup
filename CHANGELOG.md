@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0 - 2026-12-22
+
+- `--report`: sends the results of `--status` and `--app-backups` to a HAP worksheet through a webhook workflow, so the backup status can be checked in HAP instead of on the server. One row per backup set and per app, updated in place. The last run and every app say whether they need attention, so the workflow can send a notification. Off until `REPORT_URL` is set in `backup.conf`; `--report --dry-run` prints the rows. Setup: "Backup status in HAP" in the README.
+- The installer adds a daily `--report` at 09:30 to the schedule. It does nothing while `REPORT_URL` is empty.
+- `--report` reads HAP's answer, not only the HTTP code: HAP also answers 200 for a webhook address it does not know. A wrong address, a workflow that is not published, a redirect or a certificate problem is logged as an error.
+- `REPORT_URL` is hidden in the log and the support bundle.
+
 ## 1.4.1 - 2026-12-22
 
 - Fixed: some files were not copied, with `could not read from storage: ... Bucket 'file' does not exist`. HAP can store the bucket name at the start of a file's `path` instead of at the end of its `server` address (seen with HAP 7.6.1). Both forms are now read. The next nightly run copies the files that failed; nothing else is copied again.
