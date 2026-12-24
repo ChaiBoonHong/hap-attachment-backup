@@ -59,7 +59,7 @@ W.wscontrols.find({ type: 14 }).forEach(function (c) {           // type 14 = at
   }
   var tcid = titleField(c.wsid);
   if (!tcid) { info({ note: "worksheet has no title field, record IDs are used", worksheet: w.name }); }
-  var q = { status: 1 };                                        // active records only (9 = recycle bin)
+  var q = { status: 1 };                                        // active records only (9 = recycle bin, 999 = deleted for good)
   q[c.cid] = { $exists: true, $nin: [null, "", "[]"] };
   var before = stats.references;
   R.getCollection("ws" + c.wsid).find(q).forEach(function (d) {

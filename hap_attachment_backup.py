@@ -53,7 +53,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARK = "HAPBK\t"
 INFO_MARK = "HAPBK_INFO\t"
@@ -1098,10 +1098,12 @@ STAGED = (REMOVED, LOST)              # statuses that get a copy in the restore 
 
 
 def removed_status(row, field_exists, record_status_code, delimiter, lost=False):
-    if record_status_code is None:
-        return "record deleted - not staged"
-    if record_status_code != 1:
+    if record_status_code in (None, 999):   # 999 = deleted for good, None = no longer in the database
+        return "record deleted for good - HAP cannot restore it; the file is still in its backup set"
+    if record_status_code == 9:
         return "record in recycle bin - restore the record in HAP; its attachments come back with it"
+    if record_status_code != 1:
+        return f"record not active - status {record_status_code} in HAP, not staged"
     if not field_exists:
         return "attachment field deleted - not staged"
     what = LOST if lost else REMOVED
@@ -1110,6 +1112,12 @@ def removed_status(row, field_exists, record_status_code, delimiter, lost=False)
     if delimiter in row["title"]:
         return f"{what} - attach by hand (title contains '{delimiter}')"
     return what
+
+
+def removed_summary(gone):
+    """Lines 'app / worksheet: N files - status', one for each status in a worksheet."""
+    n = collections.Counter((r["app"], r["worksheet"], r["status"].split(" - ")[0]) for r in gone)
+    return [f"{app} / {ws}: {files(k)} - {status}" for (app, ws, status), k in sorted(n.items())]
 
 
 def run_find_removed(cfg, name, flt, dry_run):
@@ -1156,11 +1164,16 @@ def run_find_removed(cfg, name, flt, dry_run):
         r["status"] = removed_status(r, exists, st.get(r["record_id"]), cfg["DELIMITER"],
                                      (r["record_id"], r["field_id"], r["file_id"]) in lost)
     stage = [r for r in gone if r["status"].startswith(STAGED)]
+    log.info("by worksheet:")
+    for line in removed_summary(gone):
+        log.info("  %s", line)
+    log.info("files:")
     for r in sorted(gone, key=lambda x: (x["app"], x["worksheet"], x["field"], x["title"]))[:50]:
         log.info("  %s / %s / %s / %s: %s - %s", r["app"], r["worksheet"], r["field"], r["title"] or r["record_id"],
                  r["original_name"], r["status"])
     if len(gone) > 50:
-        log.info("  ... and %d more (all listed in removed.csv)", len(gone) - 50)
+        log.info("  ... and %d more (%s)", len(gone) - 50, "run it without --dry-run to get the full list in "
+                 "removed.csv" if dry_run else "all listed in removed.csv")
     total = sum(int(r["size"] or 0) for r in stage)
     if dry_run:
         RESULT["summary"] = (f"{len(gone)} attachments not on their records or missing in HAP; "

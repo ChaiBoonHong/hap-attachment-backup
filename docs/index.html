@@ -177,7 +177,7 @@ footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line);
     <h1>HAP Attachment Backup</h1>
     <p class="lede">HAP's app backup saves apps, worksheets, workflows, views and records, but not the files attached to records. This tool backs up those files on the client's Linux server that runs HAP, and names each one so HAP's <b>Import Attachments</b> can put it back on its record. Every run is logged, and built-in checks make problems easy to find.</p>
     <div class="chips">
-      <span class="chip">version 1.5.0</span>
+      <span class="chip">version 1.5.1</span>
       <span class="chip">HAP 7.x standalone (Docker)</span>
       <span class="chip">tested: HAP 7.4.5, Debian 13</span>
       <a class="chip" href="https://github.com/ChaiBoonHong/hap-attachment-backup">github.com/ChaiBoonHong/hap-attachment-backup</a>
@@ -276,17 +276,17 @@ footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line);
             <h3>Options</h3>
             <p>Add them after <code>bash -s --</code>:</p>
             <div class="code"><button class="copy" type="button">Copy</button><pre><code>G=https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh
-curl -fsSL $G | sudo bash -s -- --version v1.5.0   # a given release
+curl -fsSL $G | sudo bash -s -- --version v1.5.1   # a given release
 curl -fsSL $G | sudo bash -s -- --no-cron          # no schedule
 curl -fsSL $G | sudo bash -s -- /srv/hap-backup    # another install folder</code></pre></div>
           </div>
           <div class="option">
             <h3>Server without internet</h3>
             <p>Download <a href="https://github.com/ChaiBoonHong/hap-attachment-backup/releases/latest">the release file</a> on a PC, copy it over, then on the server:</p>
-            <div class="code"><button class="copy" type="button">Copy</button><pre><code>scp hap-attachment-backup-1.5.0.tar.gz &lt;user&gt;@&lt;server&gt;:/tmp/
+            <div class="code"><button class="copy" type="button">Copy</button><pre><code>scp hap-attachment-backup-1.5.1.tar.gz &lt;user&gt;@&lt;server&gt;:/tmp/
 # on the server
-cd /tmp &amp;&amp; tar xzf hap-attachment-backup-1.5.0.tar.gz
-sudo bash hap-attachment-backup-1.5.0/install.sh</code></pre></div>
+cd /tmp &amp;&amp; tar xzf hap-attachment-backup-1.5.1.tar.gz
+sudo bash hap-attachment-backup-1.5.1/install.sh</code></pre></div>
           </div>
         </div>
         <div class="table"><table>
@@ -518,7 +518,7 @@ sudo grep -E '\[(ERROR|WARNING)\]' /var/log/hap-attachment-backup.log | tail -20
 
       <section id="restore">
         <h2>Restore files</h2>
-        <p class="measure">Pick the method that matches what was lost. Removing an attachment from a record only removes the link: the file stays in HAP storage, so <code>--restore-storage</code> reports <code>0 restored</code> in that case. A deleted record comes back, with its attachments, from HAP's recycle bin.</p>
+        <p class="measure">Pick the method that matches what was lost. Removing an attachment from a record only removes the link: the file stays in HAP storage, so <code>--restore-storage</code> reports <code>0 restored</code> in that case. A deleted record comes back, with its attachments, from HAP's recycle bin. A record that was deleted for good does not; take its files from the backup set, which <code>--find-removed</code> names in <code>removed.csv</code>.</p>
         <div class="options">
           <div class="option">
             <span class="kicker">Attachments removed from records, or lost by HAP</span>
@@ -709,7 +709,7 @@ sudo hap-attachment-backup --report</code></pre></div>
 
       <section id="files">
         <h2>Script files</h2>
-        <p class="measure">The 1.5.0 package, also at <a href="https://github.com/ChaiBoonHong/hap-attachment-backup">github.com/ChaiBoonHong/hap-attachment-backup</a>. Open a file to read or copy it.</p>
+        <p class="measure">The 1.5.1 package, also at <a href="https://github.com/ChaiBoonHong/hap-attachment-backup">github.com/ChaiBoonHong/hap-attachment-backup</a>. Open a file to read or copy it.</p>
         <div>
           <details class="file"><summary><code>get.sh</code><span>One-line installer: downloads the latest release and runs install.sh</span></summary><div class="code"><button class="copy" type="button">Copy</button><pre><code>#!/usr/bin/env bash
 # Download and install HAP attachment backup from GitHub.
@@ -1022,7 +1022,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARK = "HAPBK\t"
 INFO_MARK = "HAPBK_INFO\t"
@@ -2067,10 +2067,12 @@ STAGED = (REMOVED, LOST)              # statuses that get a copy in the restore 
 
 
 def removed_status(row, field_exists, record_status_code, delimiter, lost=False):
-    if record_status_code is None:
-        return "record deleted - not staged"
-    if record_status_code != 1:
+    if record_status_code in (None, 999):   # 999 = deleted for good, None = no longer in the database
+        return "record deleted for good - HAP cannot restore it; the file is still in its backup set"
+    if record_status_code == 9:
         return "record in recycle bin - restore the record in HAP; its attachments come back with it"
+    if record_status_code != 1:
+        return f"record not active - status {record_status_code} in HAP, not staged"
     if not field_exists:
         return "attachment field deleted - not staged"
     what = LOST if lost else REMOVED
@@ -2079,6 +2081,12 @@ def removed_status(row, field_exists, record_status_code, delimiter, lost=False)
     if delimiter in row["title"]:
         return f"{what} - attach by hand (title contains '{delimiter}')"
     return what
+
+
+def removed_summary(gone):
+    """Lines 'app / worksheet: N files - status', one for each status in a worksheet."""
+    n = collections.Counter((r["app"], r["worksheet"], r["status"].split(" - ")[0]) for r in gone)
+    return [f"{app} / {ws}: {files(k)} - {status}" for (app, ws, status), k in sorted(n.items())]
 
 
 def run_find_removed(cfg, name, flt, dry_run):
@@ -2125,11 +2133,16 @@ def run_find_removed(cfg, name, flt, dry_run):
         r["status"] = removed_status(r, exists, st.get(r["record_id"]), cfg["DELIMITER"],
                                      (r["record_id"], r["field_id"], r["file_id"]) in lost)
     stage = [r for r in gone if r["status"].startswith(STAGED)]
+    log.info("by worksheet:")
+    for line in removed_summary(gone):
+        log.info("  %s", line)
+    log.info("files:")
     for r in sorted(gone, key=lambda x: (x["app"], x["worksheet"], x["field"], x["title"]))[:50]:
         log.info("  %s / %s / %s / %s: %s - %s", r["app"], r["worksheet"], r["field"], r["title"] or r["record_id"],
                  r["original_name"], r["status"])
     if len(gone) &gt; 50:
-        log.info("  ... and %d more (all listed in removed.csv)", len(gone) - 50)
+        log.info("  ... and %d more (%s)", len(gone) - 50, "run it without --dry-run to get the full list in "
+                 "removed.csv" if dry_run else "all listed in removed.csv")
     total = sum(int(r["size"] or 0) for r in stage)
     if dry_run:
         RESULT["summary"] = (f"{len(gone)} attachments not on their records or missing in HAP; "
@@ -3262,7 +3275,7 @@ W.wscontrols.find({ type: 14 }).forEach(function (c) {           // type 14 = at
   }
   var tcid = titleField(c.wsid);
   if (!tcid) { info({ note: "worksheet has no title field, record IDs are used", worksheet: w.name }); }
-  var q = { status: 1 };                                        // active records only (9 = recycle bin)
+  var q = { status: 1 };                                        // active records only (9 = recycle bin, 999 = deleted for good)
   q[c.cid] = { $exists: true, $nin: [null, "", "[]"] };
   var before = stats.references;
   R.getCollection("ws" + c.wsid).find(q).forEach(function (d) {
@@ -3359,7 +3372,7 @@ COPY_TIMEOUT=3600</code></pre></div></details>
         </div>
       </section>
 
-      <footer>HAP Attachment Backup 1.5.0 &middot; <a href="https://github.com/ChaiBoonHong/hap-attachment-backup">github.com/ChaiBoonHong/hap-attachment-backup</a> &middot; MIT licence</footer>
+      <footer>HAP Attachment Backup 1.5.1 &middot; <a href="https://github.com/ChaiBoonHong/hap-attachment-backup">github.com/ChaiBoonHong/hap-attachment-backup</a> &middot; MIT licence</footer>
     </main>
   </div>
 </div>

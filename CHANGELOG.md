@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1 - 2026-12-24
+
+- Fixed: `--find-removed` said `record in recycle bin` for every record that is not active, also for records that were deleted for good (status 999 in HAP's database). HAP cannot restore those, so they now have their own status. Their files are still in the backup sets.
+- `--find-removed` first shows how many files each worksheet has per status, then the list. A dry run no longer refers to a `removed.csv` that it does not write.
+
 ## 1.5.0 - 2026-12-22
 
 - `--report`: sends the results of `--status` and `--app-backups` to a HAP worksheet through a webhook workflow, so the backup status can be checked in HAP instead of on the server. One row per backup set and per app, updated in place. The last run and every app say whether they need attention, so the workflow can send a notification. Off until `REPORT_URL` is set in `backup.conf`; `--report --dry-run` prints the rows. Setup: "Backup status in HAP" in the README.

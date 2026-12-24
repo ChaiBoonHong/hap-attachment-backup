@@ -31,7 +31,7 @@ This downloads the latest release, installs it to `/opt/hap-attachment-backup`, 
 Options go after `bash -s --`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh | sudo bash -s -- --version v1.5.0   # a given release
+curl -fsSL https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh | sudo bash -s -- --version v1.5.1   # a given release
 curl -fsSL https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh | sudo bash -s -- --no-cron          # no schedule
 curl -fsSL https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/main/get.sh | sudo bash -s -- /srv/hap-backup    # another folder
 ```
@@ -39,9 +39,9 @@ curl -fsSL https://raw.githubusercontent.com/ChaiBoonHong/hap-attachment-backup/
 Without the one-liner (for example on a server without internet access, copy the release file over first):
 
 ```bash
-curl -fsSLO https://github.com/ChaiBoonHong/hap-attachment-backup/archive/refs/tags/v1.5.0.tar.gz
-tar xzf v1.5.0.tar.gz
-sudo bash hap-attachment-backup-1.5.0/install.sh
+curl -fsSLO https://github.com/ChaiBoonHong/hap-attachment-backup/archive/refs/tags/v1.5.1.tar.gz
+tar xzf v1.5.1.tar.gz
+sudo bash hap-attachment-backup-1.5.1/install.sh
 ```
 
 Or with git: `git clone https://github.com/ChaiBoonHong/hap-attachment-backup.git && sudo bash hap-attachment-backup/install.sh`
@@ -351,6 +351,7 @@ To restore everything as of a given night, use the latest full set before that n
 | A whole worksheet's files are needed again, for example after restoring an app from a HAP backup | **B.** Import Attachments with the set's worksheet folder |
 | HAP's file storage was lost or damaged, records are intact | **C.** `--restore-storage` |
 | A record was deleted | Restore it from HAP's recycle bin; its attachments come back with it |
+| A record was deleted for good | HAP cannot restore it. Take its files from the backup set: `--find-removed` lists the set and the file in `removed.csv` |
 
 Removing an attachment from a record only removes the link: the file stays in HAP storage. That is why `--restore-storage` reports `0 restored, N already in storage` in that case. Use A.
 
@@ -369,7 +370,7 @@ It compares the backup sets with HAP now and copies only the files that are no l
 4. Upload the files and click **Start Import**. Folders over 100 files or 2 GB are split into `part-01`, `part-02`, ...
 5. Delete the restore folder on the server when done.
 
-Files whose record title is empty or contains the delimiter are put in `attach-by-hand/`, since Import Attachments cannot match them. Records in the recycle bin or deleted are listed in `removed.csv` but not copied. A file that was removed and uploaded again (same name and size) counts as still there.
+Files whose record title is empty or contains the delimiter are put in `attach-by-hand/`, since Import Attachments cannot match them. Records in the recycle bin and records deleted for good are listed with their own status, but their files are not copied. The output first shows how many files each worksheet has per status. A file that was removed and uploaded again (same name and size) counts as still there.
 
 Import Attachments keeps the uploaded file name, so a restored attachment shows in HAP as `<title>_<original name>`. The tool recognises this: the file is not reported as removed again, and its next backup is named `<title>_<original name>`, not `<title>_<title>_...`.
 

@@ -184,12 +184,26 @@ class FindRemoved(unittest.TestCase):
         r = self.row("r1", "x1")
         self.assertEqual(hb.removed_status(r, True, 1, "_"), "removed from record")
         self.assertIn("recycle bin", hb.removed_status(r, True, 9, "_"))
-        self.assertIn("record deleted", hb.removed_status(r, True, None, "_"))
+        for code in (999, None):                                                # deleted for good, cleaned up
+            self.assertIn("deleted for good", hb.removed_status(r, True, code, "_"))
+            self.assertNotIn("recycle bin", hb.removed_status(r, True, code, "_"))
+        self.assertIn("status 5", hb.removed_status(r, True, 5, "_"))
+        for code in (9, 999, None, 5):
+            self.assertFalse(hb.removed_status(r, True, code, "_").startswith(hb.STAGED))
         self.assertIn("field deleted", hb.removed_status(r, False, 1, "_"))
         self.assertIn("attach by hand", hb.removed_status(self.row("r1", "x1", title="A_B"), True, 1, "_"))
         self.assertIn("attach by hand (title is empty)", hb.removed_status(self.row("r1", "x1", title=""), True, 1, "_"))
         self.assertEqual(hb.removed_status(r, True, 1, "_", lost=True), hb.LOST)
         self.assertTrue(hb.removed_status(r, True, 1, "_", lost=True).startswith(hb.STAGED))
+
+    def test_summary_counts_files_per_worksheet_and_status(self):
+        def gone(ws, code, title="T1"):
+            r = dict(self.row("r1", "x1", title=title), app="App", worksheet=ws)
+            return dict(r, status=hb.removed_status(r, True, code, "_"))
+        rows = [gone("B", 9), gone("B", 999), gone("B", None), gone("A", 1), gone("A", 1, title="A_B")]
+        self.assertEqual(hb.removed_summary(rows), ["App / A: 2 files - removed from record",
+                                                    "App / B: 2 files - record deleted for good",
+                                                    "App / B: 1 file - record in recycle bin"])
 
     def test_file_without_details_in_hap_is_not_present(self):
         backed = [self.row("r1", "x1")]
